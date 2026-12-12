@@ -37,10 +37,10 @@ function title(index: number, name: string) {
       <div v-for="(row,i) in rows" :key="i" class="space-y-3 rounded-xl bg-elevated/60 p-4">
         <div class="flex items-start gap-3">
           <div class="fields flex-1 min-w-0">
-            <UFormField :label="merged ? 'Название подборки' : 'Источник'" :error="!row.name.trim() || rows.findIndex(r=>r.name.trim()===row.name.trim()) !== i ? 'Укажите уникальное название' : ''">
+            <UFormField :label="merged ? 'Название подборки' : 'Источник'" :error="!row.name.trim() || rows.findIndex(r=>r.name.trim()===row.name.trim()) !== i ? 'Укажите уникальное название' : undefined">
               <UInput class="w-full" :model-value="row.name" :placeholder="merged ? 'Тренировка' : 'Hard Rock'" @update:model-value="title(i, String($event))" />
             </UFormField>
-            <UFormField :label="merged ? 'Источники' : 'Размеры'" :error="!row.tags.length ? 'Добавьте значение' : !merged && row.tags.some(t => !Number.isInteger(+t) || +t < 1 || +t > 1000) ? 'Введите числа от 1 до 1000' : ''">
+            <UFormField :label="merged ? 'Источники' : 'Размеры'" :error="!row.tags.length ? 'Добавьте значение' : !merged && row.tags.some(t => !Number.isInteger(+t) || +t < 1 || +t > 1000) ? 'Введите числа от 1 до 1000' : undefined">
               <UInputTags :model-value="row.tags" add-on-blur :delimiter="separator" class="w-full" :placeholder="merged ? 'Название и Enter' : '50 и Enter'" @update:model-value="update(i, {tags: $event.map(String).filter(t=>!t.includes(';'))})" />
             </UFormField>
           </div>
