@@ -10,13 +10,20 @@ const cycles = [
   ["playlist-recent", "Первые N треков", "AUTO_PLAYLISTS_RECENT_FROM_PLAYLISTS", "i-lucide-list-music"],
 ] as const;
 const phases = { queued: "В очереди", running: "Обновление", done: "Завершено", error: "Ошибка" };
-const track = computed(() => {
+const playback = computed(() => {
   const s = status.value;
-  if (saved.value?.values.TRACK_MONITORING_ENABLED === "false") return "Мониторинг выключен";
-  if (!s || s.phase !== "running") return "Нет данных о треке";
-  if (!online.value || blocked.value || s.pollFailed) return "Данные недоступны";
-  if (!s.polledAt) return "Ожидаем первый опрос";
-  return s.track?.isPlaying ? s.track.trackName || "Без названия" : "Нет воспроизведения";
+  if (!online.value || !s) return { title: "Нет связи с Mustash" };
+  if (saved.value?.values.TRACK_MONITORING_ENABLED === "false") return { title: "Отслеживание выключено в настройках" };
+  if (s.phase === "stopped" || s.phase === "stopping") {
+    return { title: "Отслеживание остановлено", detail: "Запустите Mustash, чтобы узнать, что играет." };
+  }
+  if (blocked.value) return { title: "Spotify временно ограничил запросы" };
+  if (s.phase === "authorizing") return { title: "Ожидаем входа в Spotify" };
+  if (s.phase === "starting") return { title: "Подключаемся к Spotify…" };
+  if (s.phase === "error" || s.pollFailed) return { title: "Не удалось проверить, что играет" };
+  if (!s.polledAt) return { title: "Проверяем, что играет…" };
+  if (!s.track?.isPlaying) return { title: "Сейчас ничего не играет" };
+  return { title: s.track.trackName || "Без названия", artists: s.track.artists.join(", ") };
 });
 const rows = computed(() => cycles.map(([mode,label,key,icon]) => ({
   mode,label,icon, enabled: !!saved.value?.values[key], cycle: status.value?.cycles[mode],
@@ -27,16 +34,17 @@ const rows = computed(() => cycles.map(([mode,label,key,icon]) => ({
     <div class="panel flex flex-col justify-between gap-6 lg:col-span-3">
       <div class="flex items-center gap-2">
         <UIcon name="i-lucide-audio-lines" class="size-5 text-primary" />
-        <span class="eyebrow">Сейчас играет</span>
+        <span class="eyebrow">Воспроизведение в Spotify</span>
       </div>
       <div class="flex items-center gap-5">
         <div class="grid size-20 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
           <UIcon name="i-lucide-disc-3" class="size-12" />
         </div>
         <div class="min-w-0">
-          <h2 class="truncate text-xl">{{ track }}</h2>
-          <p v-if="status?.track?.isPlaying && status.phase === 'running'" class="sub truncate">{{ status.track.artists.join(', ') }}</p>
-          <p class="sub">{{ status?.polledAt ? 'Последний опрос в ' + clock(status.polledAt) : 'Spotify' }}</p>
+          <h2 class="text-xl break-words">{{ playback.title }}</h2>
+          <p v-if="playback.artists" class="sub truncate">{{ playback.artists }}</p>
+          <p v-if="playback.detail" class="sub">{{ playback.detail }}</p>
+          <p v-else-if="status?.polledAt" class="sub">Последняя проверка в {{ clock(status.polledAt) }}</p>
         </div>
       </div>
     </div>
@@ -49,25 +57,27 @@ const rows = computed(() => cycles.map(([mode,label,key,icon]) => ({
       </dl>
     </div>
   </section>
-  <section class="panel">
-    <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
-      <h2>Синхронизация</h2>
-      <UButton to="/playlists" color="neutral" variant="outline" icon="i-lucide-sliders-horizontal" label="Настроить" />
-    </div>
-    <div class="divide-y divide-default">
-      <div v-for="row in rows" :key="row.mode" class="flex flex-wrap items-center gap-3 py-4 last:pb-0">
-        <UIcon :name="row.icon" class="size-5" :class="row.enabled ? 'text-primary' : 'text-muted'" />
-        <div class="flex-1 min-w-36">
-          <p class="text-sm font-medium">{{ row.label }}</p>
-          <p v-if="row.cycle?.at" class="sub">{{ clock(row.cycle.at) }}
-            <template v-if="row.cycle.phase !== 'error'"> · Обновлено {{ row.cycle.updated }} из {{ row.cycle.total }} · Операций клиента {{ row.cycle.operations }}</template>
-          </p>
-        </div>
-        <UBadge variant="subtle" :color="row.cycle?.phase === 'error' ? 'error' : row.cycle ? 'primary' : 'neutral'">
-          {{ row.cycle ? phases[row.cycle.phase] : row.enabled ? 'Ожидает запуска' : 'Выключено' }}
-        </UBadge>
+  <div class="grid items-start gap-5 md:grid-cols-2">
+    <section class="panel">
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <h2>Синхронизация</h2>
+        <UButton to="/playlists" color="neutral" variant="outline" icon="i-lucide-sliders-horizontal" label="Настроить" />
       </div>
-    </div>
-  </section>
-  <Journal compact />
+      <div class="divide-y divide-default">
+        <div v-for="row in rows" :key="row.mode" class="flex flex-wrap items-center gap-3 py-4 last:pb-0">
+          <UIcon :name="row.icon" class="size-5" :class="row.enabled ? 'text-primary' : 'text-muted'" />
+          <div class="min-w-0 flex-1">
+            <p class="text-sm font-medium wrap-anywhere">{{ row.label }}</p>
+            <p v-if="row.cycle?.at" class="sub">{{ clock(row.cycle.at) }}
+              <template v-if="row.cycle.phase !== 'error'"> · Обновлено {{ row.cycle.updated }} из {{ row.cycle.total }} · Операций клиента {{ row.cycle.operations }}</template>
+            </p>
+          </div>
+          <UBadge class="shrink-0" variant="subtle" :color="row.cycle?.phase === 'error' ? 'error' : row.cycle ? 'primary' : 'neutral'">
+            {{ row.cycle ? phases[row.cycle.phase] : row.enabled ? 'Ожидает запуска' : 'Выключено' }}
+          </UBadge>
+        </div>
+      </div>
+    </section>
+    <Journal compact />
+  </div>
 </template>

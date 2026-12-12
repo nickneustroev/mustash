@@ -5,6 +5,7 @@
   --font-sans: "Segoe UI", system-ui, sans-serif;
 }
 @layer base {
+  html { @apply overflow-y-scroll scheme-light dark:scheme-dark; }
   body { @apply bg-default text-default antialiased; }
   button:enabled { cursor: pointer; }
   h2 { @apply text-lg font-semibold tracking-tight text-highlighted; }

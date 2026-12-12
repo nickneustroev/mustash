@@ -13,8 +13,18 @@ const menu = [
   { to:"/playlists", label:"Автоплейлисты", icon:"i-lucide-list-music" },
   { to:"/settings", label:"Настройки", icon:"i-lucide-settings-2" },
   { to:"/journal", label:"Журнал", icon:"i-lucide-scroll-text" },
-];
+].map(item => ({ ...item, exact: true }));
 const route = useRoute();
+const dark = ref(document.documentElement.classList.contains("dark"));
+const themeAction = computed(() => dark.value ? "Включить дневную тему" : "Включить ночную тему");
+function toggleTheme() {
+  dark.value = document.documentElement.classList.toggle("dark");
+  try {
+    localStorage.setItem("mustash.theme", dark.value ? "dark" : "light");
+  } catch {
+    // The theme still works for this page when storage is disabled.
+  }
+}
 const page = computed(() => menu.find(item=>item.to === route.path) ?? menu[0]);
 const labels = { starting:"Подключение", stopped:"Остановлено", running:"Работает", authorizing:"Нужен вход", error:"Ошибка", stopping:"Остановка" };
 const auth = computed(() => new URL("/", saved.value?.values.SPOTIFY_REDIRECT_URI || location.origin).href);
@@ -36,10 +46,12 @@ useStream();
           <div class="flex items-center gap-3 px-2">
             <div class="grid size-10 place-items-center rounded-xl bg-primary text-inverted"><UIcon name="i-lucide-audio-lines" class="size-7" /></div>
             <span class="text-xl font-bold tracking-tight text-highlighted">Mustash</span>
+            <UButton class="ml-auto" color="neutral" variant="ghost" size="lg"
+              :icon="dark ? 'i-lucide-sun' : 'i-lucide-moon'" :title="themeAction" :aria-label="themeAction" @click="toggleTheme" />
           </div>
           <UNavigationMenu orientation="vertical" :items="menu" class="hidden lg:block" />
           <div class="flex gap-2 overflow-auto lg:hidden">
-            <UButton v-for="item in menu" :key="item.to" :to="item.to" variant="ghost" color="neutral" active-color="primary" active-variant="soft" :icon="item.icon" :label="item.label" />
+            <UButton v-for="item in menu" :key="item.to" v-bind="item" variant="ghost" color="neutral" active-color="primary" active-variant="soft" />
           </div>
           <div class="mt-auto hidden items-center gap-2 px-2 text-sm text-muted lg:flex">
             <span class="size-2 rounded-full" :class="online ? 'bg-success' : 'bg-warning'" />

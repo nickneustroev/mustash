@@ -10,7 +10,7 @@ const filtered = computed(() => logs.value.slice().reverse().filter(e =>
 </script>
 <template>
   <section class="panel space-y-4">
-    <div v-if="compact" class="flex items-center justify-between">
+    <div v-if="compact" class="flex flex-wrap items-center justify-between gap-2">
       <h2>Последние события</h2>
       <UButton to="/journal" label="Весь журнал" trailing-icon="i-lucide-arrow-up-right" variant="link" />
     </div>
