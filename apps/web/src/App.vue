@@ -42,7 +42,8 @@ useStream();
 
 <template>
   <UApp :locale="ru">
-    <div class="relative mx-auto min-h-screen max-w-screen-xl bg-muted dark:bg-elevated/75 lg:grid lg:grid-cols-[15rem_1fr]
+    <div :class="page.to === '/journal' ? 'flex h-dvh flex-col lg:grid-rows-[minmax(0,1fr)]' : 'min-h-screen'"
+      class="relative mx-auto max-w-screen-xl bg-muted dark:bg-elevated/75 lg:grid lg:grid-cols-[15rem_1fr]
       after:pointer-events-none after:absolute after:inset-0 after:z-10 after:border after:border-accented">
       <aside class="border-default bg-accented/50 dark:bg-default lg:border-r">
         <div class="flex flex-col gap-5 px-4 py-4 lg:sticky lg:top-0 lg:h-screen lg:gap-10 lg:py-8">
@@ -63,11 +64,15 @@ useStream();
           </div>
         </div>
       </aside>
-      <main class="mx-auto w-full max-w-5xl min-w-0 space-y-5 px-4 py-6 sm:px-8 lg:py-10">
+      <main class="mx-auto w-full max-w-5xl min-w-0 space-y-5 px-4 py-6 sm:px-8 lg:py-10"
+        :class="page.to === '/journal' && 'flex min-h-0 flex-1 flex-col'">
         <header class="mb-7 flex flex-wrap items-center gap-3">
           <h1 class="mr-auto text-3xl font-semibold tracking-tight text-highlighted">{{ page.label }}</h1>
-          <UBadge v-if="status" variant="subtle" :color="!online || blocked ? 'warning' : status.phase === 'running' ? 'success' : 'neutral'">
-            {{ !online ? 'Нет связи' : blocked ? 'Лимит Spotify' : status.catalogOnly && status.phase === 'starting' ? 'Загрузка плейлистов' : labels[status.phase] }}
+          <UBadge v-if="status && blocked" color="error" variant="subtle" role="status" class="max-w-full whitespace-normal sm:whitespace-nowrap">
+            Spotify API недоступен из-за лимитов до {{ new Date(status.blockedUntil).toLocaleString('ru-RU') }}
+          </UBadge>
+          <UBadge v-else-if="status" variant="subtle" :color="!online ? 'warning' : status.phase === 'running' ? 'success' : 'neutral'">
+            {{ !online ? 'Нет связи' : status.catalogOnly && status.phase === 'starting' ? 'Загрузка плейлистов' : labels[status.phase] }}
           </UBadge>
           <UButton :icon="active ? 'i-lucide-square' : 'i-lucide-play'" :color="active ? 'neutral' : 'primary'"
             :variant="active ? 'outline' : 'solid'" size="lg" :label="active ? 'Остановить' : 'Запустить'"
@@ -75,11 +80,10 @@ useStream();
             @click="command(active ? 'stop' : 'start')" />
         </header>
         <UAlert v-if="!online" title="Ожидаем подключения к Mustash" description="Показаны последние полученные данные." color="warning" variant="subtle" />
-        <UAlert v-if="status && blocked" icon="i-lucide-clock" color="warning" variant="subtle" title="Spotify ограничил частоту запросов" :description="'Повторные запросы возможны после ' + new Date(status.blockedUntil).toLocaleString('ru-RU')" />
         <UAlert v-if="status?.phase === 'authorizing'" title="Разрешите Mustash доступ к Spotify" description="В течение двух минут откройте ссылку и подтвердите вход. Затем вернитесь в эту вкладку." variant="soft">
           <template #actions><UButton :href="auth" target="_blank" rel="noopener noreferrer" label="Войти в Spotify" trailing-icon="i-lucide-external-link" /></template>
         </UAlert>
-        <UAlert v-if="status?.error" :title="status.catalogOnly ? 'Не удалось загрузить плейлисты' : 'Не удалось запустить обработку'" :description="status.error" color="error" variant="subtle" />
+        <UAlert v-if="status?.error && !status.catalogOnly && !blocked" title="Не удалось запустить обработку" :description="status.error" color="error" variant="subtle" />
         <UAlert v-if="notice" :title="notice" :description="issues.join(', ')" color="error" variant="subtle" />
         <UAlert v-if="stale" title="Настройки изменились в другой вкладке" color="warning" variant="subtle">
           <template #actions><UButton label="Загрузить новые настройки" @click="reload" /></template>

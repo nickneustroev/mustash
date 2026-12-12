@@ -10,7 +10,7 @@ import type {
   SavedTrackItem,
   SpotifyClientConfig,
 } from "../shared/types.js";
-import { SpotifyRateLimitError } from "./errors.js";
+import { recordRateLimit, SpotifyRateLimitError } from "./errors.js";
 import type { AuthManager } from "./auth-manager.js";
 import { t } from "../i18n/index.js";
 
@@ -75,7 +75,6 @@ type TransportMode = "direct" | "proxy";
 
 export class SpotifyClient {
   private static readonly RATE_LIMIT_RETRY_ATTEMPTS = 2;
-  private static readonly RATE_LIMIT_BUFFER_MS = 250;
   private static readonly LONG_RATE_LIMIT_WARN_THRESHOLD_SECONDS = 300;
   private static readonly TRANSPORT_RETRY_ATTEMPTS = 1;
   private static readonly TRANSPORT_RETRY_DELAY_MS = 1000;
@@ -448,8 +447,8 @@ export class SpotifyClient {
     }
 
     if (response.status === 429) {
-      const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("retry-after"));
-      this.bumpRateLimitWindow(retryAfterSeconds);
+      const { seconds: retryAfterSeconds, until } = recordRateLimit(response);
+      this.rateLimitedUntilEpochMs = Math.max(this.rateLimitedUntilEpochMs, until);
 
       if (retryAfterSeconds >= SpotifyClient.LONG_RATE_LIMIT_WARN_THRESHOLD_SECONDS) {
         const resumeAtIso = new Date(Date.now() + retryAfterSeconds * 1000).toISOString();
@@ -597,15 +596,6 @@ export class SpotifyClient {
     }
   }
 
-  private bumpRateLimitWindow(retryAfterSeconds: number): void {
-    const candidateEpochMs =
-      Date.now() + Math.max(0, retryAfterSeconds) * 1000 + SpotifyClient.RATE_LIMIT_BUFFER_MS;
-    if (candidateEpochMs > this.rateLimitedUntilEpochMs) {
-      this.rateLimitedUntilEpochMs = candidateEpochMs;
-      currentRun()?.blocked(candidateEpochMs);
-    }
-  }
-
   private async waitForRequestGap(): Promise<void> {
     const waitMs = this.lastRequestStartedAtEpochMs + this.cfg.minRequestGapMs - Date.now();
     if (waitMs > 0) {
@@ -615,7 +605,7 @@ export class SpotifyClient {
   }
 
   private async waitForRateLimitWindow(): Promise<void> {
-    const waitMs = this.rateLimitedUntilEpochMs - Date.now();
+    const waitMs = Math.max(this.rateLimitedUntilEpochMs, currentRun()?.status.blockedUntil ?? 0) - Date.now();
     if (waitMs <= 0) {
       return;
     }
@@ -675,24 +665,6 @@ function isSpotifyGeoBlock(status: number, payload: string): boolean {
   } catch {
     return false;
   }
-}
-
-function parseRetryAfterSeconds(retryAfterHeader: string | null): number {
-  if (!retryAfterHeader) {
-    return 2;
-  }
-
-  const asNumber = Number(retryAfterHeader);
-  if (!Number.isNaN(asNumber) && asNumber >= 0) {
-    return Math.ceil(asNumber);
-  }
-
-  const asDateMs = Date.parse(retryAfterHeader);
-  if (!Number.isNaN(asDateMs)) {
-    return Math.max(1, Math.ceil((asDateMs - Date.now()) / 1000));
-  }
-
-  return 2;
 }
 
 function sleep(ms: number): Promise<void> {

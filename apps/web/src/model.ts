@@ -10,7 +10,10 @@ export const saved = shallowRef<Config>();
 export const changes = ref<Patch>({});
 export const errors = ref<Config["errors"]>({});
 export const status = shallowRef<Status>();
-export const logs = shallowRef<Controller["journal"]>([]);
+type LogEntry = Controller["journal"][number];
+let nextLogId = 0;
+const identify = (entry: LogEntry) => ({ ...entry, id: ++nextLogId });
+export const logs = shallowRef<ReturnType<typeof identify>[]>([]);
 export const online = ref(false);
 export const busy = ref(false);
 export const notice = ref("");
@@ -93,13 +96,13 @@ export function useStream() {
     stream.addEventListener("snapshot", e => {
       const data = JSON.parse(e.data);
       status.value = data.status;
-      logs.value = data.journal;
+      logs.value = data.journal.map(identify);
       online.value = true;
       revision(data.revision);
     });
     stream.addEventListener("revision", e => revision(JSON.parse(e.data)));
     stream.addEventListener("status", e => status.value = JSON.parse(e.data));
-    stream.addEventListener("log", e => logs.value = [...logs.value.slice(-199), JSON.parse(e.data)]);
+    stream.addEventListener("log", e => logs.value = [...logs.value.slice(-199), identify(JSON.parse(e.data))]);
   });
   onUnmounted(() => {
     stream?.close();

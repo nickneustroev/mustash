@@ -1,30 +1,47 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from "vue";
 import { clock, logs } from "./model";
 const props = defineProps<{ compact?: boolean }>();
 const query = ref("");
 const issues = ref(false);
-const filtered = computed(() => logs.value.slice().reverse().filter(e =>
+const filtered = computed(() => logs.value.filter(e =>
   (!issues.value || e.level !== "info") && e.message.toLowerCase().includes(query.value.toLowerCase())
-).slice(0, props.compact ? 4 : 200));
+).slice(props.compact ? -4 : -200));
+const list = useTemplateRef<HTMLDivElement>("list");
+const follow = ref(localStorage.getItem("mustash.journal.follow") !== "false");
+function scrollToLatest() {
+  if (!props.compact && follow.value && list.value) list.value.scrollTop = list.value.scrollHeight;
+}
+watch(follow, enabled => localStorage.setItem("mustash.journal.follow", String(enabled)));
+watch([filtered, follow], scrollToLatest, { flush: "post" });
+let observer: ResizeObserver | undefined;
+onMounted(() => {
+  if (props.compact || !list.value) return;
+  scrollToLatest();
+  observer = new ResizeObserver(scrollToLatest);
+  observer.observe(list.value);
+});
+onUnmounted(() => observer?.disconnect());
 </script>
 <template>
-  <section class="panel space-y-4">
+  <section class="panel space-y-4" :class="!compact && 'flex min-h-0 flex-1 flex-col'">
     <div v-if="compact" class="flex flex-wrap items-center justify-between gap-2">
       <h2>Последние события</h2>
       <UButton to="/journal" label="Весь журнал" trailing-icon="i-lucide-arrow-up-right" variant="subtle" />
     </div>
-    <div v-else class="flex flex-wrap gap-4 items-center justify-between">
-      <UInput v-model="query" placeholder="Поиск по событиям" icon="i-lucide-search" class="w-72 max-w-full" />
+    <div v-else class="flex shrink-0 flex-wrap items-center gap-4">
+      <UInput v-model="query" placeholder="Поиск по событиям" icon="i-lucide-search" class="mr-auto w-72 max-w-full" />
       <USwitch v-model="issues" label="Только предупреждения и ошибки" />
+      <USwitch v-model="follow" label="Автопрокрутка" />
     </div>
-    <div v-if="filtered.length" class="divide-y divide-default">
-      <div v-for="(entry, i) of filtered" :key="i" class="flex items-start gap-3 py-3 text-sm">
-        <time class="tabular-nums text-muted">{{ clock(entry.time) }}</time>
+    <div ref="list" class="divide-y divide-default" :class="!compact && 'min-h-0 flex-1 overflow-y-auto overscroll-contain pr-3'"
+      :role="compact ? undefined : 'log'" :aria-label="compact ? undefined : 'Журнал событий'">
+      <div v-for="entry in filtered" :key="entry.id" class="flex items-start gap-3 py-3 text-sm">
+        <time class="shrink-0 tabular-nums text-muted">{{ clock(entry.time) }}</time>
         <UIcon :name="entry.level === 'info' ? 'i-lucide-info' : 'i-lucide-triangle-alert'" class="mt-0.5 size-4 shrink-0" :class="entry.level === 'info' ? 'text-muted' : entry.level === 'warn' ? 'text-warning' : 'text-error'" />
         <p class="min-w-0 wrap-anywhere">{{ entry.message }}</p>
       </div>
+      <p v-if="!filtered.length" class="sub">{{ logs.length ? 'Совпадений нет' : 'Здесь появятся сообщения о запуске и обновлениях.' }}</p>
     </div>
-    <p v-else class="sub">{{ logs.length ? 'Совпадений нет' : 'Здесь появятся сообщения о запуске и обновлениях.' }}</p>
   </section>
 </template>

@@ -49,12 +49,12 @@ watch([online, running, () => saved.value?.revision], (_, previous, onCleanup) =
       <p v-else-if="missing" class="sub">Перед загрузкой проверьте настройки в разделе «Подключение».</p>
       <p v-else-if="loading || status?.catalogOnly && active" class="sub" role="status">Загружаем плейлисты…</p>
       <p v-else-if="library" class="sub" role="status">{{ library.length ? 'Доступно для выбора: ' + library.length : 'В вашей библиотеке пока нет плейлистов.' }}</p>
-      <p v-else class="sub">Загрузите список для выбора источников. Синхронизация не запустится.</p>
-      <p v-if="error && !blocked" class="text-sm text-error" role="alert">{{ error }}</p>
+      <p v-else-if="!blocked" class="sub">Загрузите список для выбора источников. Синхронизация не запустится.</p>
     </div>
     <UButton v-if="missing && !connectionChanged" to="/connection" variant="subtle" label="Подключение" />
     <UButton v-else variant="subtle" :icon="library ? 'i-lucide-refresh-cw' : 'i-lucide-download'"
       :label="library ? 'Обновить список' : 'Загрузить из Spotify'" :loading="loading"
       :disabled="!online || blocked || connectionChanged || (active && !running)" @click="load(true)" />
+    <UAlert v-if="error" class="basis-full" color="error" variant="subtle" :title="error" />
   </section>
 </template>

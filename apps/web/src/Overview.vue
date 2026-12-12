@@ -17,7 +17,7 @@ const playback = computed(() => {
   if (s.phase === "stopped" || s.phase === "stopping") {
     return { title: "Отслеживание остановлено", detail: "Запустите Mustash, чтобы узнать, что играет." };
   }
-  if (blocked.value) return { title: "Spotify временно ограничил запросы" };
+  if (blocked.value) return { title: "Отслеживание приостановлено" };
   if (s.phase === "authorizing") return { title: "Ожидаем входа в Spotify" };
   if (s.phase === "starting") return { title: "Подключаемся к Spotify…" };
   if (s.phase === "error" || s.pollFailed) return { title: "Не удалось проверить, что играет" };

@@ -5,6 +5,7 @@ import { URL } from "node:url";
 import type { Logger, OAuthTokenStore, OAuthTokens, SpotifyAuthConfig } from "../shared/types.js";
 import { t } from "../i18n/index.js";
 import { currentRun, progress } from "../core/run.js";
+import { recordRateLimit, SpotifyRateLimitError } from "./errors.js";
 
 interface SpotifyTokenResponse {
   access_token: string;
@@ -206,6 +207,7 @@ export class AuthManager {
     });
 
     if (!response.ok) {
+      if (response.status === 429) throw new SpotifyRateLimitError(recordRateLimit(response).seconds);
       const payload = await response.text();
       throw new Error(t("spotifyTokenExchangeFailed", response.status, payload));
     }
@@ -241,6 +243,7 @@ export class AuthManager {
     });
 
     if (!response.ok) {
+      if (response.status === 429) throw new SpotifyRateLimitError(recordRateLimit(response).seconds);
       const payload = await response.text();
       throw new Error(t("spotifyTokenRefreshFailed", response.status, payload));
     }

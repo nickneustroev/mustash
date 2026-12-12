@@ -6,6 +6,7 @@ import { ProxyAgent, fetch as undiciFetch } from "undici";
 import { AppModule } from "../core/app.module.js";
 import { SPOTIFY_CLIENT } from "../core/nest.tokens.js";
 import type { SpotifyClient } from "../spotify/spotify-client.js";
+import { SpotifyRateLimitError } from "../spotify/errors.js";
 import type { PlaylistOption } from "../shared/playlist-ref.js";
 import { logger } from "../core/logger.js";
 import { runs, type Run, type Status } from "../core/run.js";
@@ -92,8 +93,9 @@ export class Controller {
   async playlists(refresh: boolean) {
     if (this.closing || this.busy || this.stopping) throw new InputError("Дождитесь завершения команды");
     if (this.loading) return this.loading;
-    if (!refresh && (this.catalog || this.status.phase !== "running")) return this.catalog;
-    if (this.settings.blockedUntil > Date.now()) throw new InputError("Spotify ограничил частоту запросов");
+    const limited = this.settings.blockedUntil > Date.now();
+    if (!refresh && (this.catalog || limited || this.status.phase !== "running")) return this.catalog;
+    if (limited) throw new InputError("Не удалось загрузить плейлисты");
     if (this.active && this.status.phase !== "running") throw new InputError("Дождитесь подключения к Spotify");
     this.loading = this.loadCatalog().finally(() => { this.loading = undefined; });
     return this.loading;
@@ -111,6 +113,7 @@ export class Controller {
       this.catalog = items;
       return items;
     } catch {
+      if (active.run.status.blockedUntil > Date.now()) throw new InputError("Не удалось загрузить плейлисты");
       throw new InputError(active.abort.signal.aborted ? "Загрузка отменена" :
         "Не удалось получить плейлисты Spotify. Проверьте подключение и повторите загрузку.");
     } finally {
@@ -191,8 +194,13 @@ export class Controller {
     } catch (error) {
       await close();
       if (!signal.aborted) {
+        // The requesting page owns a one-off error. loadCatalog() drains this run.
+        if (status.catalogOnly) {
+          if (!(error instanceof SpotifyRateLimitError)) run.log.error((error as Error).message);
+          return;
+        }
         status.phase = "error";
-        status.error = clean((error as Error).message);
+        status.error = error instanceof SpotifyRateLimitError ? "После снятия ограничения запустите обработку повторно." : clean((error as Error).message);
         run.log.error(status.error);
         this.active = undefined;
         this.notify();

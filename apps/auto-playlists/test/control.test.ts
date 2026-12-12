@@ -96,11 +96,24 @@ describe("Mustash panel", () => {
     network.mockImplementation(async url => String(url).includes("/api/token")
       ? Response.json({ access_token: "mock", refresh_token: "refresh", expires_in: 3600 })
       : Response.json({}, { status: 429, headers: { "Retry-After": "1800" } }));
-    expect((await post("playlists", { refresh: true })).status).toBe(400);
+    const limited = await post("playlists", { refresh: true });
+    expect(limited.status).toBe(400);
+    expect((await limited.json()).error).toBe("Не удалось загрузить плейлисты");
     expect(settings.blockedUntil).toBeGreaterThan(Date.now());
+    expect(controller.status.phase).toBe("stopped");
+    expect(controller.status.error).toBeUndefined();
+    expect(controller.status.blockedUntil).toBe(settings.blockedUntil);
+    expect(JSON.stringify(controller.journal)).not.toContain("Spotify rate limit reached");
     expect(await controller.playlists(false)).toEqual(items);
     expect((await post("playlists", { refresh: true })).status).toBe(400);
     expect(network).toHaveBeenCalledTimes(6);
+    settings.block(0);
+    network.mockResolvedValue(Response.json({}, { status: 429, headers: { "Retry-After": "120" } }));
+    expect((await post("playlists", { refresh: true })).status).toBe(400);
+    expect(controller.status.phase).toBe("stopped");
+    expect(controller.status.error).toBeUndefined();
+    expect(controller.status.blockedUntil).toBeGreaterThan(Date.now() + 110000);
+    expect(network).toHaveBeenCalledTimes(7);
   });
 
   it("cancels a one-off login without changing the saved startup mode", async () => {
