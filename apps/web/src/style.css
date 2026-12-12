@@ -6,7 +6,7 @@
 }
 @layer base {
   html { @apply overflow-y-scroll scheme-light dark:scheme-dark; }
-  body { @apply bg-accented text-default antialiased dark:bg-default; }
+  body { @apply bg-accented text-default antialiased dark:bg-(--ui-color-neutral-950); }
   button:enabled { cursor: pointer; }
   h2 { @apply text-lg font-semibold tracking-tight text-highlighted; }
 }

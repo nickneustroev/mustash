@@ -40,8 +40,9 @@ useStream();
 
 <template>
   <UApp :locale="ru">
-    <div class="mx-auto min-h-screen max-w-screen-xl bg-muted dark:bg-default lg:grid lg:grid-cols-[15rem_1fr]">
-      <aside class="border-default bg-accented/50 dark:bg-muted/40 lg:border-r">
+    <div class="relative mx-auto min-h-screen max-w-screen-xl bg-muted dark:bg-elevated/75 lg:grid lg:grid-cols-[15rem_1fr]
+      after:pointer-events-none after:absolute after:inset-0 after:z-10 after:border after:border-accented">
+      <aside class="border-default bg-accented/50 dark:bg-default lg:border-r">
         <div class="flex flex-col gap-5 px-4 py-4 lg:sticky lg:top-0 lg:h-screen lg:gap-10 lg:py-8">
           <div class="flex items-center gap-3 px-2">
             <div class="grid size-10 place-items-center rounded-xl bg-primary text-inverted"><UIcon name="i-lucide-audio-lines" class="size-7" /></div>
@@ -49,9 +50,10 @@ useStream();
             <UButton class="ml-auto" color="neutral" variant="ghost" size="lg"
               :icon="dark ? 'i-lucide-sun' : 'i-lucide-moon'" :title="themeAction" :aria-label="themeAction" @click="toggleTheme" />
           </div>
-          <UNavigationMenu orientation="vertical" :items="menu" class="hidden lg:block" />
+          <UNavigationMenu orientation="vertical" :items="menu" class="hidden lg:block"
+            :ui="{ link: 'not-data-active:text-default not-data-active:hover:text-highlighted before:bg-transparent' }" />
           <div class="flex gap-2 overflow-auto lg:hidden">
-            <UButton v-for="item in menu" :key="item.to" v-bind="item" variant="ghost" color="neutral" active-color="primary" active-variant="soft" />
+            <UButton v-for="item in menu" :key="item.to" v-bind="item" variant="ghost" color="neutral" active-color="primary" active-variant="link" />
           </div>
           <div class="mt-auto hidden items-center gap-2 px-2 text-sm text-muted lg:flex">
             <span class="size-2 rounded-full" :class="online ? 'bg-success' : 'bg-warning'" />
