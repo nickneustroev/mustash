@@ -53,7 +53,7 @@ const rows = computed(() => cycles.map(([mode,label,key,icon]) => ({
       <dl class="space-y-3 text-sm">
         <div class="flex justify-between"><dt class="text-muted">Spotify</dt><dd>{{ status?.authenticated ? 'Авторизован' : 'Нет соединения' }}</dd></div>
         <div class="flex justify-between"><dt class="text-muted">Канал</dt><dd>{{ status?.transport === 'proxy' ? 'Прокси' : status?.transport === 'direct' ? 'Прямой' : '—' }}</dd></div>
-        <div class="flex justify-between"><dt class="text-muted">Хранение</dt><dd>{{ status?.database ? 'PostgreSQL' : saved?.hidden.includes('DATABASE_URL') ? 'БД не подключена' : 'Локальное' }}</dd></div>
+        <div class="flex justify-between"><dt class="text-muted">Хранение</dt><dd>{{ status?.database || status?.connections?.database === 'available' ? 'PostgreSQL' : status?.connections?.database === 'checking' ? 'Проверка БД…' : saved?.hidden.includes('DATABASE_URL') ? 'БД не подключена' : 'Локальное' }}</dd></div>
       </dl>
     </div>
   </section>

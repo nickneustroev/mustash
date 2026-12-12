@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ru } from "@nuxt/ui/locale";
 import { active, blocked, busy, changes, command, dirty, discard, errors, notice, online, reload, saved, stale, status, useStream } from "./model";
+import ConnectionBadges from "./ConnectionBadges.vue";
 import Overview from "./Overview.vue";
 import Journal from "./Journal.vue";
 
@@ -44,7 +45,7 @@ useStream();
   <UApp :locale="ru">
     <div :class="page.to === '/journal' ? 'flex h-dvh flex-col lg:grid-rows-[minmax(0,1fr)]' : 'min-h-screen'"
       class="relative mx-auto max-w-screen-xl bg-muted dark:bg-elevated/75 lg:grid lg:grid-cols-[15rem_1fr]
-      after:pointer-events-none after:absolute after:inset-0 after:z-10 after:border after:border-accented">
+      after:pointer-events-none after:absolute after:inset-0 after:z-10 after:border-x after:border-accented">
       <aside class="border-default bg-accented/50 dark:bg-default lg:border-r">
         <div class="flex flex-col gap-5 px-4 py-4 lg:sticky lg:top-0 lg:h-screen lg:gap-10 lg:py-8">
           <div class="flex items-center gap-3 px-2">
@@ -68,13 +69,9 @@ useStream();
         :class="page.to === '/journal' && 'flex min-h-0 flex-1 flex-col'">
         <header class="mb-7 flex flex-wrap items-center gap-3">
           <h1 class="mr-auto text-3xl font-semibold tracking-tight text-highlighted">{{ page.label }}</h1>
-          <UBadge v-if="status && blocked" color="error" variant="subtle" role="status" class="max-w-full whitespace-normal sm:whitespace-nowrap">
-            Spotify API недоступен из-за лимитов до {{ new Date(status.blockedUntil).toLocaleString('ru-RU') }}
-          </UBadge>
-          <UBadge v-else-if="status" variant="subtle" :color="!online ? 'warning' : status.phase === 'running' ? 'success' : 'neutral'">
-            {{ !online ? 'Нет связи' : status.catalogOnly && status.phase === 'starting' ? 'Загрузка плейлистов' : labels[status.phase] }}
-          </UBadge>
+          <ConnectionBadges />
           <UButton :icon="active ? 'i-lucide-square' : 'i-lucide-play'" :color="active ? 'neutral' : 'primary'"
+            :title="status?.catalogOnly && status.phase === 'starting' ? 'Загрузка плейлистов' : status && labels[status.phase]"
             :variant="active ? 'outline' : 'solid'" size="lg" :label="active ? 'Остановить' : 'Запустить'"
             :disabled="!online || busy || status?.phase === 'stopping' || (!active && (dirty || missing || stale || !saved))"
             @click="command(active ? 'stop' : 'start')" />

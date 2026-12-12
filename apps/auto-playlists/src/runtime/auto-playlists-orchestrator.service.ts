@@ -19,7 +19,7 @@ import type { DatabaseFeatures } from "../persistence/database-features.js";
 import type { Logger } from "../shared/types.js";
 import type { AuthManager } from "../spotify/auth-manager.js";
 import { t } from "../i18n/index.js";
-import { currentRun, progress } from "../core/run.js";
+import { connectionProgress, currentRun, progress } from "../core/run.js";
 import type { SpotifyClient } from "../spotify/spotify-client.js";
 import type { TrackWatcher } from "./track-watcher.js";
 
@@ -61,6 +61,7 @@ export class AutoPlaylistsOrchestratorService implements OnModuleInit, OnApplica
     if (currentRun()?.status.catalogOnly) return;
     await this.databaseFeatures.initialize();
     currentRun()?.signal.throwIfAborted();
+    if (this.cfg.databaseUrl) connectionProgress({ database: this.databaseFeatures.isPersistenceEnabled() ? "available" : "unavailable" });
     if (currentRun()) progress({ database: this.databaseFeatures.isPersistenceEnabled(), phase: "running" });
 
     if (this.cfg.trackMonitoringEnabled) {

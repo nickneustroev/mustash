@@ -60,6 +60,8 @@ export class Settings {
 
   get enabled() { return this.record.enabled; }
   get databaseUrl() { return this.merged.DATABASE_URL?.trim(); }
+  get proxyUrl() { return this.merged.SPOTIFY_PROXY_URL?.trim() || ""; }
+  get proxyRequired() { return this.merged.SPOTIFY_PROXY_REQUIRED === "true"; }
   get stateFile() { return join(dirname(this.file), "app-state.json"); }
   get blockedUntil() { return this.record.blockedUntil; }
   // Only for the dedicated ENV view. Never include these in view(), logs or SSE.
@@ -130,8 +132,12 @@ export class Settings {
     if (Object.keys(errors).length) throw new InputError("Проверьте выделенные поля", errors);
     this.write({ values, revision: this.record.revision + 1, enabled: this.enabled ?? false });
     const changed = parsed.data.values;
-    return { connectionChanged: "SPOTIFY_CLIENT_ID" in changed || "SPOTIFY_CLIENT_SECRET" in changed ||
-      "SPOTIFY_REDIRECT_URI" in changed || "DATABASE_URL" in changed };
+    return {
+      connectionChanged: "SPOTIFY_CLIENT_ID" in changed || "SPOTIFY_CLIENT_SECRET" in changed ||
+        "SPOTIFY_REDIRECT_URI" in changed || "DATABASE_URL" in changed,
+      databaseChanged: "DATABASE_URL" in changed,
+      proxyChanged: "SPOTIFY_PROXY_URL" in changed || "SPOTIFY_PROXY_REQUIRED" in changed,
+    };
   }
 
   connection() {

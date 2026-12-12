@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Settings } from "../src/control/settings.js";
 import { Controller } from "../src/control/controller.js";
+import { checks } from "../src/control/availability.js";
 import { panel } from "../src/control/server.js";
 import { SpotifyClient } from "../src/spotify/spotify-client.js";
 import { playlistValue } from "../src/shared/playlist-ref.js";
@@ -36,7 +37,8 @@ beforeEach(async () => {
   mkdirSync("temp", { recursive: true });
   dir = mkdtempSync("temp/panel-");
   file = join(dir, "mustash.json");
-  controller = new Controller(new Settings(file, {}, 3030), vi.fn(() => { throw Error("No network"); }));
+  controller = new Controller(new Settings(file, {}, 3030), vi.fn(() => { throw Error("No network"); }),
+    { ...checks, database: async () => { throw Error("No database"); } });
   origin = await listen(server = panel(controller, undefined, join(dir, ".env")));
 });
 afterEach(async () => {
@@ -53,6 +55,113 @@ function post(action: string, body: unknown, from = origin) {
 }
 
 describe("Mustash panel", () => {
+  it("probes only the proxy tunnel and database during a saved limit without delaying setup or contacting Spotify", async () => {
+    const proxy = createServer();
+    const address = await listen(proxy);
+    let target: string | undefined;
+    let auth: string | undefined;
+    proxy.on("connect", (req, socket) => {
+      target = req.url;
+      auth = req.headers["proxy-authorization"];
+      socket.end("HTTP/1.1 200 Connection Established\r\n\r\n");
+    });
+    const settings = new Settings(file, {
+      SPOTIFY_PROXY_URL: address.replace("http://", "http://person:hello%23world@"),
+      SPOTIFY_PROXY_REQUIRED: "true", DATABASE_URL: "postgresql://test:secret@localhost/example",
+    }, 3030);
+    settings.block(Date.now() + 60000);
+    const network = vi.fn<typeof fetch>();
+    let finish!: () => void;
+    const database = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    controller = new Controller(settings, network, { ...checks, database });
+    try {
+      await controller.boot(true, false);
+      expect(controller.status.phase).toBe("stopped");
+      expect(controller.status.connections).toMatchObject({ database: "checking", proxy: "checking" });
+      await vi.waitFor(() => expect(controller.status.connections.proxy).toBe("available"));
+      expect(target).toBe("api.spotify.com:443");
+      expect(auth).toBe("Basic " + Buffer.from("person:hello#world").toString("base64"));
+      expect(database).toHaveBeenCalledOnce();
+      finish();
+      await vi.waitFor(() => expect(controller.status.connections.database).toBe("available"));
+      expect(controller.status.blockedUntil).toBe(settings.blockedUntil);
+      expect(controller.status.database).toBe(false);
+      expect(JSON.stringify(controller.status)).not.toMatch(/secret|person|hello/);
+      expect(network).not.toHaveBeenCalled();
+    } finally { proxy.close(); }
+  });
+
+  it.each([true, false])("respects the required proxy flag during a failed startup probe (%s)", async required => {
+    const settings = new Settings(file, {
+      SPOTIFY_PROXY_URL: "http://127.0.0.1:8888", SPOTIFY_PROXY_REQUIRED: String(required),
+      DATABASE_URL: "postgresql://app:password@localhost/db",
+    }, 3030);
+    const network = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 401 }));
+    const failure = vi.fn(async () => { throw Error("secret"); });
+    controller = new Controller(settings, network, { ...checks, proxy: failure, database: failure });
+    await controller.boot(true, false);
+    await vi.waitFor(() => expect(controller.status.connections).toEqual({
+      proxyRequired: required, proxy: "unavailable", database: "unavailable", spotify: required ? "unavailable" : "reachable",
+    }));
+    expect(network).toHaveBeenCalledTimes(required ? 0 : 1);
+    expect(network.mock.calls[0]?.[1]?.dispatcher).toBeUndefined();
+    expect(JSON.stringify([controller.status, controller.journal])).not.toMatch(/secret|password/);
+    expect(controller.status.phase).toBe("stopped");
+  });
+
+  it("uses the direct route after a broken optional tunnel but keeps an API outage separate", async () => {
+    const settings = new Settings(file, { SPOTIFY_PROXY_URL: "http://127.0.0.1:8888" }, 3030);
+    const network = vi.fn<typeof fetch>().mockRejectedValueOnce(Error("Tunnel closed"))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    controller = new Controller(settings, network, { ...checks, proxy: async () => {} });
+    await controller.boot(true, false);
+    await vi.waitFor(() => expect(controller.status.connections).toMatchObject({ proxy: "unavailable", spotify: "reachable" }));
+    expect(network.mock.calls[0]?.[1]?.dispatcher).toBeTruthy();
+    expect(network.mock.calls[1]?.[1]?.dispatcher).toBeUndefined();
+    await controller.command("save", { revision: 0, values: { SPOTIFY_PROXY_URL: "http://127.0.0.1:8999" } });
+    await vi.waitFor(() => expect(controller.status.connections).toMatchObject({ proxy: "available", spotify: "unavailable" }));
+    expect(network).toHaveBeenCalledTimes(3);
+  });
+
+  it("reports a 429 from the startup API check without marking the working proxy as failed", async () => {
+    const settings = new Settings(file, {
+      SPOTIFY_PROXY_URL: "http://127.0.0.1:8888", SPOTIFY_PROXY_REQUIRED: "true",
+    }, 3030);
+    const network = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 429, headers: { "Retry-After": "100" } }));
+    controller = new Controller(settings, network, { ...checks, proxy: async () => {} });
+    await controller.boot(true, false);
+    await vi.waitFor(() => expect(settings.blockedUntil).toBeGreaterThan(Date.now()));
+    expect(controller.status.connections).toMatchObject({ proxy: "available", database: "absent" });
+    expect(network).toHaveBeenCalledOnce();
+    expect(network.mock.calls[0]?.[1]?.dispatcher).toBeTruthy();
+    expect(network.mock.calls[0]?.[1]?.headers).toBeUndefined();
+    expect(new Settings(file, {}, 3030).blockedUntil).toBe(controller.status.blockedUntil);
+  });
+
+  it("checks only changed connections and discards stale results after removing their addresses", async () => {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const database = vi.fn(() => wait);
+    const proxy = vi.fn(() => wait);
+    const network = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 503 }));
+    controller = new Controller(new Settings(file, {}, 3030), network, { ...checks, database, proxy });
+    await controller.boot(true, false);
+    await vi.waitFor(() => expect(controller.status.connections.spotify).toBe("unavailable"));
+    expect(database).not.toHaveBeenCalled();
+    expect(proxy).not.toHaveBeenCalled();
+    const save = (values: Record<string, string>) => controller.command("save", { revision: controller.settings.view().revision, values });
+    await save({ DATABASE_URL: "postgresql://app:mock@localhost/db", SPOTIFY_PROXY_URL: "http://127.0.0.1:8888" });
+    await save({ POLL_INTERVAL_MS: "6000" });
+    expect(database).toHaveBeenCalledOnce();
+    expect(proxy).toHaveBeenCalledOnce();
+    await save({ DATABASE_URL: "", SPOTIFY_PROXY_URL: "" });
+    release();
+    await vi.waitFor(() => expect(controller.status.connections.spotify).toBe("unavailable"));
+    expect(controller.status.connections).toMatchObject({ proxy: "absent", database: "absent" });
+    expect(network).toHaveBeenCalledTimes(2);
+  });
+
   it("loads the paginated Spotify library on demand through OAuth and the mandatory proxy without starting jobs", async () => {
     const probe = createServer();
     const callback = await listen(probe);
@@ -356,7 +465,7 @@ describe("Mustash panel", () => {
     await controller.stop();
     const copy = new Settings(file, {}, 3030);
     expect(copy.enabled).toBe(true);
-    controller = new Controller(copy, network);
+    controller = new Controller(copy, network, { ...checks, proxy: async () => {} });
     await controller.boot(false, false);
     expect(controller.status.phase).toBe("starting");
     expect(controller.status.blockedUntil).toBeGreaterThan(Date.now());

@@ -1,6 +1,6 @@
 import type { PlaylistOption } from "../shared/playlist-ref.js";
 import { ProxyAgent } from "undici";
-import { currentRun, progress } from "../core/run.js";
+import { connectionProgress, currentRun, progress } from "../core/run.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
   Logger,
@@ -125,6 +125,7 @@ export class SpotifyClient {
         throw new Error("Нет доступа к Spotify через обязательный прокси. Прямое подключение отключено.");
       }
       this.transportMode = "direct";
+      connectionProgress({ proxy: "unavailable" });
       this.log.warn(t("spotifyProxyConfiguredButFailedUsingDirect", proxyValidation.message));
     }
 
@@ -433,12 +434,18 @@ export class SpotifyClient {
     headers.set("Authorization", `Bearer ${accessToken}`);
 
     const requestDescription = describeRequest(init.method, url);
+    const transport = modeOverride ?? this.transportMode;
     let response: Response;
     try {
-      response = await this.fetchWithTransportWithRetry(url, init, headers, modeOverride ?? this.transportMode);
+      response = await this.fetchWithTransportWithRetry(url, init, headers, transport);
     } catch (error) {
+      connectionProgress({ spotify: "unavailable", ...(transport === "proxy" && { proxy: "unavailable" }) });
       throw new Error(buildSpotifyTransportErrorMessage(requestDescription, error, this.cfg.requestTimeoutMs));
     }
+    connectionProgress({
+      spotify: response.ok ? "available" : response.status >= 500 ? "unavailable" : "reachable",
+      ...(transport === "proxy" && { proxy: "available" }),
+    });
 
     if (response.status === 401 && allowRetryOnUnauthorized) {
       this.log.warn(t("spotifyApi401"));
