@@ -40,8 +40,8 @@ useStream();
 
 <template>
   <UApp :locale="ru">
-    <div class="mx-auto min-h-screen max-w-screen-2xl lg:grid lg:grid-cols-[15rem_1fr]">
-      <aside class="border-default bg-muted/40 lg:border-r">
+    <div class="mx-auto min-h-screen max-w-screen-xl bg-default lg:grid lg:grid-cols-[15rem_1fr]">
+      <aside class="border-default bg-elevated dark:bg-muted/40 lg:border-r">
         <div class="flex flex-col gap-5 px-4 py-4 lg:sticky lg:top-0 lg:h-screen lg:gap-10 lg:py-8">
           <div class="flex items-center gap-3 px-2">
             <div class="grid size-10 place-items-center rounded-xl bg-primary text-inverted"><UIcon name="i-lucide-audio-lines" class="size-7" /></div>
