@@ -6,12 +6,12 @@
 }
 @layer base {
   html { @apply overflow-y-scroll scheme-light dark:scheme-dark; }
-  body { @apply bg-elevated text-default antialiased dark:bg-default; }
+  body { @apply bg-accented text-default antialiased dark:bg-default; }
   button:enabled { cursor: pointer; }
   h2 { @apply text-lg font-semibold tracking-tight text-highlighted; }
 }
 @layer components {
-  .panel { @apply rounded-2xl border border-default bg-muted/40 p-5 sm:p-6; }
+  .panel { @apply rounded-2xl border border-default bg-[#fdfdfd] p-5 sm:p-6 dark:bg-muted/40; }
   .eyebrow { @apply text-xs font-medium uppercase tracking-widest text-muted; }
   .sub { @apply text-sm leading-6 text-muted; }
   .fields { @apply grid gap-x-6 gap-y-5 sm:grid-cols-2; }
