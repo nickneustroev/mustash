@@ -52,10 +52,10 @@ onUnmounted(() => {
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap gap-2">
         <UButton label="Файл .env" icon="i-lucide-file-text" :disabled="data?.file === null"
-          :aria-pressed="source === 'file'" :variant="source === 'file' ? 'soft' : 'ghost'"
+          :aria-pressed="source === 'file'" variant="subtle"
           :color="source === 'file' ? 'primary' : 'neutral'" @click="source = 'file'" />
         <UButton label="При запуске" icon="i-lucide-terminal" :aria-pressed="source === 'process'"
-          :variant="source === 'process' ? 'soft' : 'ghost'" :color="source === 'process' ? 'primary' : 'neutral'"
+          variant="subtle" :color="source === 'process' ? 'primary' : 'neutral'"
           @click="source = 'process'" />
       </div>
       <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" label="Обновить" :loading="loading" @click="refresh" />

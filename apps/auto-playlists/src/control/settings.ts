@@ -131,6 +131,13 @@ export class Settings {
     this.write({ values, revision: this.record.revision + 1, enabled: this.enabled ?? false });
   }
 
+  connection() {
+    const input = this.merged;
+    const values: Values = {};
+    for (const key of secrets) values[key] = input[key] ?? "";
+    return { values, revision: this.record.revision };
+  }
+
   view() {
     const input = this.merged;
     const errors = this.errors(input, true);

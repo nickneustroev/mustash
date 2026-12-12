@@ -50,6 +50,31 @@ function post(action: string, body: unknown, from = origin) {
 }
 
 describe("Mustash panel", () => {
+  it("shows effective credentials only on connection and preserves them on unrelated edits", async () => {
+    const url = origin + "/api/connection";
+    const headers = { Origin: origin, "Content-Type": "application/json", "X-Mustash-View": "connection" };
+    const open = () => fetch(url, { method: "POST", headers });
+    expect((await fetch(url)).status).toBe(404);
+    expect((await post("connection", {})).status).toBe(403);
+    const variables = {
+      SPOTIFY_CLIENT_SECRET: "original",
+      SPOTIFY_PROXY_URL: "http://proxy:mock@127.0.0.1:8080",
+      DATABASE_URL: "postgresql://app:mock@localhost/db",
+    };
+    const settings = new Settings(join(dir, "overrides.json"), variables, 3030);
+    expect(settings.connection().values).toEqual(variables);
+    settings.save({ revision: 0, values: { SPOTIFY_CLIENT_SECRET: "override", DATABASE_URL: "" } });
+    expect(settings.connection().values).toEqual({ ...variables, SPOTIFY_CLIENT_SECRET: "override", DATABASE_URL: "" });
+    settings.save({ revision: 1, values: { SPOTIFY_CLIENT_SECRET: null, DATABASE_URL: null } });
+    expect(settings.connection().values).toEqual(variables);
+    await post("save", { revision: 0, values: variables });
+    await post("save", { revision: 1, values: { POLL_INTERVAL_MS: "6000" } });
+    const response = await open();
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ revision: 2, values: variables });
+    expect(JSON.stringify(controller.journal)).not.toContain("proxy:mock");
+  });
+
   it("only exposes the original file and launch variables to the dedicated local ENV view", async () => {
     const path = join(dir, ".env");
     const content = "# local\r\nSPOTIFY_CLIENT_SECRET=file-only\r\nDATABASE_URL=postgresql://test:mock@localhost/db\r\n";

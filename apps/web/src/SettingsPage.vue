@@ -1,8 +1,39 @@
 <script setup lang="ts">
+import { computed, ref, shallowRef, watch } from "vue";
+import type { Settings } from "../../auto-playlists/src/control/settings";
 import FieldInput from "./FieldInput.vue";
 import Rules from "./Rules.vue";
-import { busy } from "./model";
-defineProps<{ page: string }>();
+import { busy, online, saved, value } from "./model";
+const props = defineProps<{ page: string }>();
+const connection = shallowRef<ReturnType<Settings["connection"]>["values"]>();
+const failed = ref(false);
+const retry = ref(0);
+const autoPort = computed(() => {
+  try { return new URL(value("SPOTIFY_REDIRECT_URI")).port || "3000"; }
+  catch { return "3000"; }
+});
+
+watch([() => props.page, () => saved.value?.revision, online, retry], async ([page, revision], _, onCleanup) => {
+  connection.value = undefined;
+  failed.value = false;
+  if (page !== "connection" || !online.value) return;
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  try {
+    const response = await fetch("/api/connection", {
+      method: "POST", cache: "no-store", signal: controller.signal,
+      headers: { "Content-Type": "application/json", "X-Mustash-View": "connection" },
+      body: "{}",
+    });
+    if (!response.ok) throw new Error();
+    const data: ReturnType<Settings["connection"]> = await response.json();
+    if (data.revision !== revision) throw new Error();
+    if (!controller.signal.aborted) connection.value = data.values;
+  } catch {
+    if (!controller.signal.aborted) failed.value = true;
+  }
+}, { immediate: true });
+
 const timing = [
   ["AUTO_PLAYLISTS_FREQUENT_SYNC_INTERVAL_MS", "Недавно сохранённые", "От 5 000 мс · обычно 10 минут"],
   ["AUTO_PLAYLISTS_RARE_SYNC_INTERVAL_MS", "Остальные плейлисты", "От 5 000 мс · обычно 3 часа"],
@@ -15,26 +46,30 @@ const timing = [
 
 <template>
   <fieldset :disabled="busy" class="min-w-0 space-y-5">
-    <template v-if="page === 'connection'">
+    <UAlert v-if="page === 'connection' && failed" title="Не удалось загрузить реквизиты подключения" color="error" variant="subtle">
+      <template #actions><UButton label="Повторить" @click="retry++" /></template>
+    </UAlert>
+    <p v-else-if="page === 'connection' && !connection" class="sub">Загружаем реквизиты подключения…</p>
+    <template v-else-if="page === 'connection' && connection">
       <section class="panel space-y-5">
         <div><h2>Приложение Spotify</h2><p class="sub">Создайте приложение в <a class="text-primary underline" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Spotify Dashboard</a>. Скопируйте ключи и зарегистрируйте адрес возврата.</p></div>
         <div class="fields">
           <FieldInput field="SPOTIFY_CLIENT_ID" label="Client ID" placeholder="Идентификатор приложения" />
-          <FieldInput field="SPOTIFY_CLIENT_SECRET" label="Client Secret" type="password" placeholder="Секрет приложения" />
+          <FieldInput field="SPOTIFY_CLIENT_SECRET" label="Client Secret" type="secret" :original="connection.SPOTIFY_CLIENT_SECRET" placeholder="Секрет приложения" />
           <FieldInput field="SPOTIFY_REDIRECT_URI" label="Адрес возврата" help="Укажите этот адрес в Redirect URIs Spotify" />
-          <FieldInput field="PORT" label="Порт OAuth" type="number" placeholder="Авто" help="По умолчанию из адреса возврата или 3000. В Docker проверьте публикацию порта." />
+          <FieldInput field="PORT" label="Порт OAuth" type="number" :placeholder="'Авто · ' + autoPort" help="По умолчанию из адреса возврата или 3000. В Docker проверьте публикацию порта." />
         </div>
       </section>
       <section class="panel space-y-5">
         <h2>Доступ к Spotify</h2>
         <div class="fields">
-          <FieldInput field="SPOTIFY_PROXY_URL" label="Прокси" placeholder="http://user:password@host:port" type="password" />
+          <FieldInput field="SPOTIFY_PROXY_URL" label="Прокси" placeholder="http://user:password@host:port" type="secret" :original="connection.SPOTIFY_PROXY_URL" />
           <FieldInput field="SPOTIFY_PROXY_REQUIRED" label="Обязательный прокси" type="switch" help="Запрещает прямые запросы при отказе прокси" />
         </div>
       </section>
       <section class="panel space-y-4">
         <h2>Хранение данных</h2>
-        <FieldInput field="DATABASE_URL" label="Подключение PostgreSQL" type="password" placeholder="postgresql://user:password@host:5432/db" help="Без БД токены и состояние хранятся локально. Для истории и архива нужна база с применёнными миграциями." />
+        <FieldInput field="DATABASE_URL" label="Подключение PostgreSQL" type="secret" :original="connection.DATABASE_URL" placeholder="postgresql://user:password@host:5432/db" help="Без БД токены и состояние хранятся локально. Для истории и архива нужна база с применёнными миграциями." />
       </section>
     </template>
     <template v-else-if="page === 'playlists'">

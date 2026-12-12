@@ -49,7 +49,7 @@ useStream();
           <div class="flex items-center gap-3 px-2">
             <div class="grid size-10 place-items-center rounded-xl bg-primary text-inverted"><UIcon name="i-lucide-audio-lines" class="size-7" /></div>
             <span class="text-xl font-bold tracking-tight text-highlighted">Mustash</span>
-            <UButton class="ml-auto" color="neutral" variant="ghost" size="lg"
+            <UButton class="ml-auto" color="neutral" variant="outline" size="lg"
               :icon="dark ? 'i-lucide-sun' : 'i-lucide-moon'" :title="themeAction" :aria-label="themeAction" @click="toggleTheme" />
           </div>
           <UNavigationMenu orientation="vertical" :items="menu" class="hidden lg:block"
@@ -95,7 +95,7 @@ useStream();
           <div v-if="page.to !== '/env' && (dirty || success)" class="sticky bottom-4 z-10 flex flex-wrap items-center gap-3 rounded-xl border border-default bg-elevated p-4 shadow-lg">
             <span class="mr-auto text-sm">{{ dirty ? 'Изменено полей: ' + Object.keys(changes).length : 'Настройки сохранены' }}</span>
             <template v-if="dirty">
-              <UButton color="neutral" variant="ghost" label="Отменить" :disabled="busy" @click="discard" />
+              <UButton color="neutral" variant="outline" label="Отменить" :disabled="busy" @click="discard" />
               <UButton icon="i-lucide-check" :label="active ? 'Сохранить и перезапустить' : 'Сохранить'" :loading="busy" :disabled="stale || !online" @click="save" />
             </template>
           </div>

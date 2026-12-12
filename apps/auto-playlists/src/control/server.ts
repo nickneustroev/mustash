@@ -73,8 +73,12 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
         res.end(content);
         return;
       }
-      if (req.method !== "POST" || !/^\/api\/(save|stop|start|env)$/.test(path)) return reply(404, {});
+      if (req.method !== "POST" || !/^\/api\/(save|stop|start|env|connection)$/.test(path)) return reply(404, {});
       if (!origin || req.headers["content-type"] !== "application/json") return reply(403, {});
+      if (path === "/api/connection") {
+        if (req.headers["x-mustash-view"] !== "connection") return reply(403, {});
+        return reply(200, controller.settings.connection());
+      }
       if (path === "/api/env") {
         if (req.headers["x-mustash-view"] !== "env") return reply(403, {});
         return reply(200, {

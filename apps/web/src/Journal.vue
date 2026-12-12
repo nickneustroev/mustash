@@ -12,7 +12,7 @@ const filtered = computed(() => logs.value.slice().reverse().filter(e =>
   <section class="panel space-y-4">
     <div v-if="compact" class="flex flex-wrap items-center justify-between gap-2">
       <h2>Последние события</h2>
-      <UButton to="/journal" label="Весь журнал" trailing-icon="i-lucide-arrow-up-right" variant="link" />
+      <UButton to="/journal" label="Весь журнал" trailing-icon="i-lucide-arrow-up-right" variant="subtle" />
     </div>
     <div v-else class="flex flex-wrap gap-4 items-center justify-between">
       <UInput v-model="query" placeholder="Поиск по событиям" icon="i-lucide-search" class="w-72 max-w-full" />

@@ -49,7 +49,7 @@ const rows = computed(() => cycles.map(([mode,label,key,icon]) => ({
       </div>
     </div>
     <div class="panel space-y-4 lg:col-span-2">
-      <div class="flex items-center justify-between"><span class="eyebrow">Подключение</span><UButton to="/connection" color="neutral" variant="ghost" icon="i-lucide-arrow-up-right" aria-label="Открыть подключение" /></div>
+      <div class="flex items-center justify-between"><span class="eyebrow">Подключение</span><UButton to="/connection" color="neutral" variant="subtle" icon="i-lucide-arrow-up-right" aria-label="Открыть подключение" /></div>
       <dl class="space-y-3 text-sm">
         <div class="flex justify-between"><dt class="text-muted">Spotify</dt><dd>{{ status?.authenticated ? 'Авторизован' : 'Нет соединения' }}</dd></div>
         <div class="flex justify-between"><dt class="text-muted">Канал</dt><dd>{{ status?.transport === 'proxy' ? 'Прокси' : status?.transport === 'direct' ? 'Прямой' : '—' }}</dd></div>

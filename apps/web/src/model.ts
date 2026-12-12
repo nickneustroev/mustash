@@ -25,8 +25,8 @@ export function value(key: Field) {
   return changes.value[key] ?? saved.value?.values[key] ?? "";
 }
 
-export function change(key: Field, input: string | null, force = false) {
-  if (!force && input === saved.value?.values[key]) delete changes.value[key];
+export function change(key: Field, input: string | null, original = saved.value?.values[key]) {
+  if (input === original) delete changes.value[key];
   else changes.value[key] = input;
   delete errors.value[key];
   notice.value = "";

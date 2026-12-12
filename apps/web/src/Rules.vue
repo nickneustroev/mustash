@@ -44,11 +44,11 @@ function title(index: number, name: string) {
               <UInputTags :model-value="row.tags" add-on-blur :delimiter="separator" class="w-full" :placeholder="merged ? 'Название и Enter' : '50 и Enter'" @update:model-value="update(i, {tags: $event.map(String).filter(t=>!t.includes(';'))})" />
             </UFormField>
           </div>
-          <UButton class="mt-6" color="neutral" variant="ghost" icon="i-lucide-trash-2" aria-label="Удалить правило" @click="write(rows.filter((_, n) => n !== i))" />
+          <UButton class="mt-6" color="neutral" variant="outline" icon="i-lucide-trash-2" aria-label="Удалить правило" @click="write(rows.filter((_, n) => n !== i))" />
         </div>
         <USwitch v-if="merged" label="Сортировать как в избранном" description="По умолчанию новые добавления в источники идут первыми" :model-value="row.saved" @update:model-value="update(i, {saved:$event})" />
       </div>
-      <UButton variant="outline" icon="i-lucide-plus" :label="merged ? 'Добавить подборку' : 'Добавить источник'" @click="write([...rows,{name:'',tags:[],saved:false}])" />
+      <UButton variant="subtle" icon="i-lucide-plus" :label="merged ? 'Добавить подборку' : 'Добавить источник'" @click="write([...rows,{name:'',tags:[],saved:false}])" />
     </div>
   </FieldInput>
 </template>
