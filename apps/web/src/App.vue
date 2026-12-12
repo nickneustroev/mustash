@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ru } from "@nuxt/ui/locale";
-import { active, blocked, busy, changes, command, dirty, discard, errors, notice, online, reload, saved, stale, status, useStream } from "./model";
+import { active, blocked, busy, changes, command, dirty, discard, errors, invalidInterval, notice, online, reload, saved, stale, status, useStream } from "./model";
 import ConnectionBadges from "./ConnectionBadges.vue";
 import Overview from "./Overview.vue";
 import Journal from "./Journal.vue";
@@ -94,10 +94,11 @@ useStream();
           <EnvPage v-else-if="page.to === '/env'" />
           <SettingsPage v-else :page="page.to.slice(1)" />
           <div v-if="page.to !== '/env' && (dirty || success)" class="sticky bottom-4 z-10 flex flex-wrap items-center gap-3 rounded-xl border border-default bg-elevated p-4 shadow-lg">
-            <span class="mr-auto text-sm">{{ dirty ? 'Изменено полей: ' + Object.keys(changes).length : 'Настройки сохранены' }}</span>
+            <span v-if="invalidInterval" class="mr-auto text-sm text-error">Проверьте интервалы в «Настройках»</span>
+            <span v-else class="mr-auto text-sm">{{ dirty ? 'Изменено полей: ' + Object.keys(changes).length : 'Настройки сохранены' }}</span>
             <template v-if="dirty">
               <UButton color="neutral" variant="outline" label="Отменить" :disabled="busy" @click="discard" />
-              <UButton icon="i-lucide-check" :label="active && !status?.catalogOnly ? 'Сохранить и перезапустить' : 'Сохранить'" :loading="busy" :disabled="stale || !online || (active && status?.catalogOnly)" @click="save" />
+              <UButton icon="i-lucide-check" :label="active && !status?.catalogOnly ? 'Сохранить и перезапустить' : 'Сохранить'" :loading="busy" :disabled="invalidInterval || stale || !online || (active && status?.catalogOnly)" @click="save" />
             </template>
           </div>
         </template>

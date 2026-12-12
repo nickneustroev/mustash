@@ -2,12 +2,15 @@ import { computed, onMounted, onUnmounted, ref, shallowRef } from "vue";
 import type { Status } from "../../auto-playlists/src/core/run";
 import type { Field, Settings } from "../../auto-playlists/src/control/settings";
 import type { Controller } from "../../auto-playlists/src/control/controller";
+import { parseInterval, type Interval } from "./interval";
 
 export type { Field };
 type Config = ReturnType<Settings["view"]>;
 type Patch = Partial<Record<Field, string | null>>;
 export const saved = shallowRef<Config>();
 export const changes = ref<Patch>({});
+export const intervalDrafts = ref<Partial<Record<Field, Interval & { error?: string }>>>({});
+export const invalidInterval = computed(() => Object.values(intervalDrafts.value).some(draft => draft.error));
 export const errors = ref<Config["errors"]>({});
 export const status = shallowRef<Status>();
 type LogEntry = Controller["journal"][number];
@@ -29,14 +32,23 @@ export function value(key: Field) {
 }
 
 export function change(key: Field, input: string | null, original = saved.value?.values[key]) {
+  delete intervalDrafts.value[key];
   if (input === original) delete changes.value[key];
   else changes.value[key] = input;
   delete errors.value[key];
   notice.value = "";
 }
 
+export function changeInterval(key: Field, draft: Interval, minimum: number) {
+  const { ms, error } = parseInterval(draft, minimum);
+  change(key, ms === undefined ? "" : String(ms));
+  intervalDrafts.value[key] = { ...draft, error };
+  if (error) errors.value[key] = error;
+}
+
 export function discard() {
   changes.value = {};
+  intervalDrafts.value = {};
   errors.value = { ...saved.value?.errors };
   notice.value = "";
 }
@@ -54,7 +66,7 @@ export async function reload() {
 }
 
 export async function command(action: "save" | "start" | "stop") {
-  if (busy.value) return false;
+  if (busy.value || (action === "save" && invalidInterval.value)) return false;
   busy.value = true;
   notice.value = "";
   try {

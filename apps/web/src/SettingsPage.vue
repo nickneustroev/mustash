@@ -2,6 +2,7 @@
 import { computed, ref, shallowRef, watch } from "vue";
 import type { Settings } from "../../auto-playlists/src/control/settings";
 import FieldInput from "./FieldInput.vue";
+import IntervalInput from "./IntervalInput.vue";
 import Rules from "./Rules.vue";
 import PlaylistLibrary from "./PlaylistLibrary.vue";
 import PlaylistPicker from "./PlaylistPicker.vue";
@@ -37,12 +38,12 @@ watch([() => props.page, () => saved.value?.revision, online, retry], async ([pa
 }, { immediate: true });
 
 const timing = [
-  ["AUTO_PLAYLISTS_FREQUENT_SYNC_INTERVAL_MS", "Недавно сохранённые", "От 5 000 мс · обычно 10 минут"],
-  ["AUTO_PLAYLISTS_RARE_SYNC_INTERVAL_MS", "Остальные плейлисты", "От 5 000 мс · обычно 3 часа"],
-  ["AUTO_PLAYLISTS_SYNC_QUEUE_GAP_MS", "Пауза между циклами", "От 0 мс · обычно 1 минута"],
-  ["POLL_INTERVAL_MS", "Опрос текущего трека", "От 500 мс · обычно 5 секунд"],
-  ["SPOTIFY_MIN_REQUEST_GAP_MS", "Пауза между запросами", "От 0 мс · обычно 500 мс"],
-  ["REQUEST_TIMEOUT_MS", "Ожидание ответа", "От 1 000 мс · обычно 10 секунд"],
+  ["AUTO_PLAYLISTS_FREQUENT_SYNC_INTERVAL_MS", "Недавно сохранённые", 5000, "10 минут"],
+  ["AUTO_PLAYLISTS_RARE_SYNC_INTERVAL_MS", "Остальные плейлисты", 5000, "3 часа"],
+  ["AUTO_PLAYLISTS_SYNC_QUEUE_GAP_MS", "Пауза между циклами", 0, "1 минута"],
+  ["POLL_INTERVAL_MS", "Опрос текущего трека", 500, "5 секунд"],
+  ["SPOTIFY_MIN_REQUEST_GAP_MS", "Пауза между запросами", 0, "0,5 с"],
+  ["REQUEST_TIMEOUT_MS", "Ожидание ответа", 1000, "10 секунд"],
 ] as const;
 </script>
 
@@ -108,9 +109,9 @@ const timing = [
         </div>
       </section>
       <section class="panel space-y-5">
-        <h2>Интервалы в миллисекундах</h2>
+        <h2>Интервалы</h2>
         <div class="fields">
-          <FieldInput v-for="[key,label,help] in timing" :key="key" :field="key" :label="label" :help="help" type="number" />
+          <IntervalInput v-for="[key,label,minimum,usual] in timing" :key="key" :field="key" :label="label" :minimum="minimum" :usual="usual" />
         </div>
       </section>
     </template>
