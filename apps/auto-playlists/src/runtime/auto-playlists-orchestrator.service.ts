@@ -58,6 +58,7 @@ export class AutoPlaylistsOrchestratorService implements OnModuleInit, OnApplica
     progress({ authenticated: true, phase: "starting" });
     this.log.info(t("spotifyAuthReady"));
     await this.spotifyClient.initializeTransport();
+    if (currentRun()?.status.catalogOnly) return;
     await this.databaseFeatures.initialize();
     currentRun()?.signal.throwIfAborted();
     if (currentRun()) progress({ database: this.databaseFeatures.isPersistenceEnabled(), phase: "running" });

@@ -1,4 +1,5 @@
 import { t } from "../../i18n/index.js";
+import { playlistRef, playlistLabel } from "../../shared/playlist-ref.js";
 import type { Logger } from "../../shared/types.js";
 import type { SpotifyClient } from "../../spotify/spotify-client.js";
 
@@ -13,7 +14,7 @@ export async function fetchExcludedTrackIds(
 
   let playlistId: string;
   try {
-    const playlist = await spotifyClient.findPlaylistByName(playlistName);
+    const playlist = playlistRef(playlistName) ?? await spotifyClient.findPlaylistByName(playlistName);
     if (!playlist) {
       logger.warn(t("excludePlaylistNotFound", playlistName));
       return new Set();
@@ -35,7 +36,7 @@ export async function fetchExcludedTrackIds(
     }
     return trackIds;
   } catch (error) {
-    logger.warn(t("excludePlaylistFetchFailed", playlistName, (error as Error).message));
+    logger.warn(t("excludePlaylistFetchFailed", playlistLabel(playlistName), (error as Error).message));
     return new Set();
   }
 }

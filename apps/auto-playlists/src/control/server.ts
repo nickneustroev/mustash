@@ -73,7 +73,7 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
         res.end(content);
         return;
       }
-      if (req.method !== "POST" || !/^\/api\/(save|stop|start|env|connection)$/.test(path)) return reply(404, {});
+      if (req.method !== "POST" || !/^\/api\/(save|stop|start|env|connection|playlists)$/.test(path)) return reply(404, {});
       if (!origin || req.headers["content-type"] !== "application/json") return reply(403, {});
       if (path === "/api/connection") {
         if (req.headers["x-mustash-view"] !== "connection") return reply(403, {});
@@ -92,7 +92,11 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
         raw += chunk;
         if (raw.length > 131072) return reply(413, { error: "Слишком большой запрос" });
       }
-      await controller.command(path.slice(5), JSON.parse(raw || "{}"));
+      const payload = JSON.parse(raw || "{}");
+      if (path === "/api/playlists") {
+        return reply(200, { items: await controller.playlists(payload?.refresh === true) });
+      }
+      await controller.command(path.slice(5), payload);
       reply(200, { settings: controller.settings.view(), status: controller.status });
     } catch (error) {
       if (error instanceof InputError) return reply(400, { error: error.message, fields: error.fields });

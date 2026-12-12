@@ -1,5 +1,6 @@
 import type { PlaylistRecentConfig } from "../../core/config.js";
 import { t } from "../../i18n/index.js";
+import { playlistLabel, playlistRef } from "../../shared/playlist-ref.js";
 import type { Logger, SavedTrackItem } from "../../shared/types.js";
 import type { SpotifyClient } from "../../spotify/spotify-client.js";
 import { extractTrackId } from "../exclude-playlist/exclude-playlist.js";
@@ -24,16 +25,19 @@ export interface PlaylistRecentDefinitionsOptions {
 export function createPlaylistRecentDefinitions(
   options: PlaylistRecentDefinitionsOptions,
 ): AutoPlaylistDefinition[] {
-  return options.configs.flatMap((config) =>
-    config.windows.map((windowSize): AutoPlaylistDefinition => ({
-      key: `playlist-recent:${encodeURIComponent(config.sourceName)}:${windowSize}`,
+  return options.configs.flatMap((config) => {
+    const ref = playlistRef(config.sourceName);
+    const name = ref?.name ?? config.sourceName;
+    const key = ref ? "id:" + ref.id : encodeURIComponent(name);
+    return config.windows.map((windowSize): AutoPlaylistDefinition => ({
+      key: `playlist-recent:${key}:${windowSize}`,
       playlistName: buildPlaylistRecentName(
         options.playlistPrefix,
-        stripPlaylistPrefixAndSuffix(config.sourceName, options.playlistPrefix, options.playlistSuffix),
+        stripPlaylistPrefixAndSuffix(name, options.playlistPrefix, options.playlistSuffix),
         windowSize,
         options.playlistSuffix,
       ),
-      playlistDescription: `Auto-maintained top ${windowSize} tracks from playlist "${config.sourceName}".`,
+      playlistDescription: `Auto-maintained top ${windowSize} tracks from playlist "${name}".`,
       resolveTrackUris: () => [],
       async resolveTrackUrisAsync(
         spotifyClient: SpotifyClient,
@@ -44,8 +48,8 @@ export function createPlaylistRecentDefinitions(
         return resolvePlaylistRecentTrackUris(config, windowSize, options, resolveContext);
       },
       buildCoverJpeg: () => generateRecentPlaylistCoverJpeg(windowSize, options.coverColor),
-    })),
-  );
+    }));
+  });
 }
 
 export async function resolvePlaylistRecentTrackUris(
@@ -58,7 +62,7 @@ export async function resolvePlaylistRecentTrackUris(
 
   const source = await context.findPlaylistByName(config.sourceName);
   if (!source) {
-    options.logger.warn(t("recentFromPlaylistSourceNotFound", config.sourceName));
+    options.logger.warn(t("recentFromPlaylistSourceNotFound", playlistLabel(config.sourceName)));
     return [];
   }
 

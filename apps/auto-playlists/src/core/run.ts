@@ -11,6 +11,7 @@ export interface Cycle {
 }
 
 export interface Status {
+  catalogOnly?: boolean;
   phase: "stopped" | "starting" | "authorizing" | "running" | "stopping" | "error";
   authenticated: boolean;
   transport: "direct" | "proxy" | null;

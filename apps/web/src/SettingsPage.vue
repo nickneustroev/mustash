@@ -3,7 +3,9 @@ import { computed, ref, shallowRef, watch } from "vue";
 import type { Settings } from "../../auto-playlists/src/control/settings";
 import FieldInput from "./FieldInput.vue";
 import Rules from "./Rules.vue";
-import { busy, online, saved, value } from "./model";
+import PlaylistLibrary from "./PlaylistLibrary.vue";
+import PlaylistPicker from "./PlaylistPicker.vue";
+import { busy, change, online, saved, value } from "./model";
 const props = defineProps<{ page: string }>();
 const connection = shallowRef<ReturnType<Settings["connection"]>["values"]>();
 const failed = ref(false);
@@ -73,6 +75,7 @@ const timing = [
       </section>
     </template>
     <template v-else-if="page === 'playlists'">
+      <PlaylistLibrary />
       <section class="panel space-y-5">
         <div><h2>Избранное</h2><p class="sub">Каждое число создаёт отдельную подборку. Нажмите Enter после ввода. Очистите список, чтобы выключить обновление.</p></div>
         <div class="fields">
@@ -82,7 +85,12 @@ const timing = [
       </section>
       <section class="panel"><Rules merged /></section>
       <section class="panel"><Rules /></section>
-      <section class="panel"><FieldInput field="EXCLUDE_PLAYLIST_TITLE" label="Плейлист исключений" placeholder="Точное название в Spotify" help="Треки пропускаются в недавно сохранённых и первых N треках" /></section>
+      <section class="panel">
+        <FieldInput field="EXCLUDE_PLAYLIST_TITLE" label="Плейлист исключений" help="Треки пропускаются в недавно сохранённых и первых N треках">
+          <PlaylistPicker label="Плейлист исключений" :model-value="[value('EXCLUDE_PLAYLIST_TITLE').trim()].filter(Boolean)"
+            @update:model-value="change('EXCLUDE_PLAYLIST_TITLE', $event[0] ?? '')" />
+        </FieldInput>
+      </section>
     </template>
     <template v-else>
       <section class="panel fields">

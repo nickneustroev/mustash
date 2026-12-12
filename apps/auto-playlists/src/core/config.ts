@@ -1,5 +1,6 @@
 import { config as loadEnv } from "dotenv";
 import { z } from "zod";
+import { playlistLabel, playlistRef } from "../shared/playlist-ref.js";
 
 const DEFAULT_SPOTIFY_REDIRECT_URI = "http://127.0.0.1:3000/callback";
 const DEFAULT_POLL_INTERVAL_MS = 5000;
@@ -203,13 +204,13 @@ export function getSafeConfigForLogs(cfg: AppConfig): Record<string, string | nu
     autoPlaylistsMergedPlaylists: cfg.autoPlaylistsMergedPlaylists
       .map((merge) => {
         const prefix = merge.order === "saved" ? MERGED_SAVED_ORDER_PREFIX : "";
-        return `${prefix}${merge.targetName}=${merge.sourceNames.join("+")}`;
+        return `${prefix}${merge.targetName}=${merge.sourceNames.map(playlistLabel).join("+")}`;
       })
       .join(";"),
     autoPlaylistsRecentFromPlaylists: cfg.autoPlaylistsRecentFromPlaylists
-      .map((config) => `${config.sourceName}:${config.windows.join(",")}`)
+      .map((config) => `${playlistLabel(config.sourceName)}:${config.windows.join(",")}`)
       .join(";"),
-    excludePlaylistTitle: cfg.excludePlaylistTitle,
+    excludePlaylistTitle: playlistLabel(cfg.excludePlaylistTitle),
     spotifyProxyConfigured: cfg.spotifyProxyUrl.length > 0,
     appLocale: cfg.appLocale,
   };
@@ -327,6 +328,7 @@ export function parseRecentFromPlaylists(value: string | undefined): PlaylistRec
 
   const result: PlaylistRecentConfig[] = [];
   const seenSources = new Set<string>();
+  const seenIds = new Set<string>();
 
   for (const rawEntry of value.split(";")) {
     const entry = rawEntry.trim();
@@ -364,12 +366,15 @@ export function parseRecentFromPlaylists(value: string | undefined): PlaylistRec
       invalidMessage: (num) => `Invalid recent from playlists window "${num}". Allowed range: 1..1000.`,
     });
 
-    if (seenSources.has(sourceName)) {
+    const ref = playlistRef(sourceName);
+    const label = ref?.name ?? sourceName;
+    if (seenSources.has(label) || (ref && seenIds.has(ref.id))) {
       throw new Error(
-        `Invalid recent from playlists entry: duplicate source playlist "${sourceName}".`,
+        `Invalid recent from playlists entry: duplicate source playlist "${label}".`,
       );
     }
-    seenSources.add(sourceName);
+    seenSources.add(label);
+    if (ref) seenIds.add(ref.id);
 
     result.push({ sourceName, windows });
   }

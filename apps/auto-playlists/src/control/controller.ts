@@ -4,6 +4,9 @@ import type { INestApplicationContext } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { ProxyAgent, fetch as undiciFetch } from "undici";
 import { AppModule } from "../core/app.module.js";
+import { SPOTIFY_CLIENT } from "../core/nest.tokens.js";
+import type { SpotifyClient } from "../spotify/spotify-client.js";
+import type { PlaylistOption } from "../shared/playlist-ref.js";
 import { logger } from "../core/logger.js";
 import { runs, type Run, type Status } from "../core/run.js";
 import { initLocale } from "../i18n/index.js";
@@ -21,7 +24,10 @@ export class Controller {
   readonly events = new EventEmitter();
   readonly journal: Entry[] = [];
   status: Status;
-  private active?: { abort: AbortController; ready: Promise<void> } | undefined;
+  private active?: { abort: AbortController; ready: Promise<void>; run: Run } | undefined;
+  private spotify: SpotifyClient | undefined;
+  private catalog: PlaylistOption[] | null = null;
+  private loading: Promise<PlaylistOption[]> | undefined;
   private busy = false;
   private closing = false;
   private stopping?: Promise<void> | undefined;
@@ -58,8 +64,10 @@ export class Controller {
     this.busy = true;
     try {
       if (action === "save") {
+        if (this.active && this.status.catalogOnly) throw new InputError("Дождитесь загрузки плейлистов или остановите её");
         const restart = !!this.active;
-        this.settings.save(payload);
+        const { connectionChanged } = this.settings.save(payload);
+        if (connectionChanged) this.catalog = null;
         if (restart) {
           await this.stop();
           if (Object.keys(this.settings.view().errors).length) this.settings.setEnabled(false);
@@ -68,9 +76,10 @@ export class Controller {
         this.events.emit("revision", this.settings.view().revision);
         this.log("info", "Настройки сохранены");
       } else if (action === "start") {
+        if (this.active && this.status.catalogOnly) throw new InputError("Дождитесь загрузки плейлистов");
         if (!this.active) this.start(false, true);
       } else if (action === "stop") {
-        this.settings.setEnabled(false);
+        if (!this.status.catalogOnly) this.settings.setEnabled(false);
         await this.stop();
       } else {
         throw new InputError("Неизвестная команда");
@@ -80,11 +89,41 @@ export class Controller {
     }
   }
 
-  private start(interactive: boolean, remember: boolean) {
+  async playlists(refresh: boolean) {
+    if (this.closing || this.busy || this.stopping) throw new InputError("Дождитесь завершения команды");
+    if (this.loading) return this.loading;
+    if (!refresh && (this.catalog || this.status.phase !== "running")) return this.catalog;
+    if (this.settings.blockedUntil > Date.now()) throw new InputError("Spotify ограничил частоту запросов");
+    if (this.active && this.status.phase !== "running") throw new InputError("Дождитесь подключения к Spotify");
+    this.loading = this.loadCatalog().finally(() => { this.loading = undefined; });
+    return this.loading;
+  }
+
+  private async loadCatalog() {
+    // A one-off connection reuses OAuth, the request queue and proxy without starting any sync jobs.
+    const active = this.active ?? this.start(false, false, true);
+    try {
+      await active.ready;
+      const client = this.spotify;
+      if (!client || active.abort.signal.aborted) throw new Error();
+      const items = await runs.run(active.run, () => client.listPlaylists());
+      active.abort.signal.throwIfAborted();
+      this.catalog = items;
+      return items;
+    } catch {
+      throw new InputError(active.abort.signal.aborted ? "Загрузка отменена" :
+        "Не удалось получить плейлисты Spotify. Проверьте подключение и повторите загрузку.");
+    } finally {
+      if (active.run.status.catalogOnly && this.active === active) await this.stop();
+    }
+  }
+
+  private start(interactive: boolean, remember: boolean, catalogOnly = false) {
     const config = this.settings.config();
+    if (!catalogOnly) this.catalog = null;
     if (remember) this.settings.setEnabled(true);
     const abort = new AbortController();
-    this.status = { ...stopped(this.settings.blockedUntil), phase: "starting" };
+    this.status = { ...stopped(this.settings.blockedUntil), phase: "starting", catalogOnly };
     const status = this.status;
     const sensitive = [config.spotifyClientSecret, config.databaseUrl, config.spotifyProxyUrl];
     for (const address of [config.databaseUrl, config.spotifyProxyUrl]) {
@@ -116,7 +155,8 @@ export class Controller {
     this.notify();
     // Enter asynchronously so stop() can always observe the same launch.
     const ready = runs.run(run, () => Promise.resolve().then(() => this.launch(run, clean)));
-    this.active = { abort, ready };
+    this.active = { abort, ready, run };
+    return this.active;
   }
 
   private closeContext: (() => Promise<void>) | undefined;
@@ -146,6 +186,7 @@ export class Controller {
       }
       app = await NestFactory.createApplicationContext(AppModule, { logger: false, abortOnError: false });
       await app.get(AutoPlaylistsOrchestratorService).start();
+      this.spotify = app.get<SpotifyClient>(SPOTIFY_CLIENT);
       this.closeContext = close;
     } catch (error) {
       await close();
@@ -176,6 +217,7 @@ export class Controller {
       this.notify();
       active.abort.abort();
       await active.ready;
+      this.spotify = undefined;
       await this.closeContext?.();
       this.closeContext = undefined;
       this.active = undefined;

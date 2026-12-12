@@ -1,3 +1,4 @@
+import type { PlaylistOption } from "../shared/playlist-ref.js";
 import { ProxyAgent } from "undici";
 import { currentRun, progress } from "../core/run.js";
 import { setTimeout as delay } from "node:timers/promises";
@@ -36,6 +37,7 @@ interface SpotifyCurrentUserResponse {
 }
 
 interface SpotifyPlaylist {
+  owner?: { display_name?: string | null; id?: string };
   id: string;
   name: string;
 }
@@ -160,34 +162,40 @@ export class SpotifyClient {
     return payload.id;
   }
 
-  public async hasPlaylistInLibrary(playlistId: string): Promise<boolean> {
+  private async *libraryPages(retries = SpotifyClient.RATE_LIMIT_RETRY_ATTEMPTS) {
     let nextUrl: string | null = "https://api.spotify.com/v1/me/playlists?limit=50";
-
     while (nextUrl) {
-      const response = await this.requestWithAuth(nextUrl, { method: "GET" }, true);
+      const response = await this.requestWithAuth(nextUrl, { method: "GET" }, true, retries);
       const payload = (await response.json()) as SpotifyPlaylistsPage;
-      if (payload.items.some((item) => item.id === playlistId)) {
-        return true;
-      }
+      yield payload.items.filter(Boolean);
       nextUrl = payload.next;
     }
+  }
 
+  public async listPlaylists(): Promise<PlaylistOption[]> {
+    const items = new Map<string, PlaylistOption>();
+    for await (const page of this.libraryPages(0)) {
+      for (const { id, name, owner } of page) {
+        if (id && typeof name === "string") {
+          items.set(id, { id, name, owner: owner?.display_name || owner?.id || "" });
+        }
+      }
+    }
+    return [...items.values()];
+  }
+
+  public async hasPlaylistInLibrary(playlistId: string): Promise<boolean> {
+    for await (const page of this.libraryPages()) {
+      if (page.some(item => item.id === playlistId)) return true;
+    }
     return false;
   }
 
   public async findPlaylistByName(name: string): Promise<SpotifyPlaylist | null> {
-    let nextUrl: string | null = "https://api.spotify.com/v1/me/playlists?limit=50";
-
-    while (nextUrl) {
-      const response = await this.requestWithAuth(nextUrl, { method: "GET" }, true);
-      const payload = (await response.json()) as SpotifyPlaylistsPage;
-      const found = payload.items.find((item) => item.name === name);
-      if (found) {
-        return found;
-      }
-      nextUrl = payload.next;
+    for await (const page of this.libraryPages()) {
+      const found = page.find(item => item.name === name);
+      if (found) return found;
     }
-
     return null;
   }
 
@@ -476,7 +484,7 @@ export class SpotifyClient {
           url,
           init,
           allowRetryOnUnauthorized,
-          SpotifyClient.RATE_LIMIT_RETRY_ATTEMPTS,
+          rateLimitRetryAttempts,
           modeOverride,
         );
       }
@@ -568,7 +576,7 @@ export class SpotifyClient {
         "https://api.spotify.com/v1/me",
         { method: "GET" },
         true,
-        SpotifyClient.RATE_LIMIT_RETRY_ATTEMPTS,
+        currentRun()?.status.catalogOnly ? 0 : SpotifyClient.RATE_LIMIT_RETRY_ATTEMPTS,
         mode,
       );
       const payload = (await response.json()) as Partial<SpotifyCurrentUserResponse>;

@@ -67,7 +67,7 @@ useStream();
         <header class="mb-7 flex flex-wrap items-center gap-3">
           <h1 class="mr-auto text-3xl font-semibold tracking-tight text-highlighted">{{ page.label }}</h1>
           <UBadge v-if="status" variant="subtle" :color="!online || blocked ? 'warning' : status.phase === 'running' ? 'success' : 'neutral'">
-            {{ !online ? 'Нет связи' : blocked ? 'Лимит Spotify' : labels[status.phase] }}
+            {{ !online ? 'Нет связи' : blocked ? 'Лимит Spotify' : status.catalogOnly && status.phase === 'starting' ? 'Загрузка плейлистов' : labels[status.phase] }}
           </UBadge>
           <UButton :icon="active ? 'i-lucide-square' : 'i-lucide-play'" :color="active ? 'neutral' : 'primary'"
             :variant="active ? 'outline' : 'solid'" size="lg" :label="active ? 'Остановить' : 'Запустить'"
@@ -79,13 +79,13 @@ useStream();
         <UAlert v-if="status?.phase === 'authorizing'" title="Разрешите Mustash доступ к Spotify" description="В течение двух минут откройте ссылку и подтвердите вход. Затем вернитесь в эту вкладку." variant="soft">
           <template #actions><UButton :href="auth" target="_blank" rel="noopener noreferrer" label="Войти в Spotify" trailing-icon="i-lucide-external-link" /></template>
         </UAlert>
-        <UAlert v-if="status?.error" title="Не удалось запустить обработку" :description="status.error" color="error" variant="subtle" />
+        <UAlert v-if="status?.error" :title="status.catalogOnly ? 'Не удалось загрузить плейлисты' : 'Не удалось запустить обработку'" :description="status.error" color="error" variant="subtle" />
         <UAlert v-if="notice" :title="notice" :description="issues.join(', ')" color="error" variant="subtle" />
         <UAlert v-if="stale" title="Настройки изменились в другой вкладке" color="warning" variant="subtle">
           <template #actions><UButton label="Загрузить новые настройки" @click="reload" /></template>
         </UAlert>
         <template v-if="saved">
-          <UAlert v-if="missing && page.to === '/'" icon="i-lucide-unplug" variant="soft" title="Подготовьте Mustash к запуску" description="Проверьте настройки и выберите нужные плейлисты. До запуска запросов к Spotify не будет.">
+          <UAlert v-if="missing && page.to === '/'" icon="i-lucide-unplug" variant="soft" title="Подготовьте Mustash к запуску" description="Сохраните настройки подключения. Затем загрузите список Spotify в разделе «Автоплейлисты» и выберите источники.">
             <template #actions><UButton to="/connection" label="Настроить подключение" trailing-icon="i-lucide-arrow-right" /></template>
           </UAlert>
           <Overview v-if="page.to === '/'" />
@@ -96,7 +96,7 @@ useStream();
             <span class="mr-auto text-sm">{{ dirty ? 'Изменено полей: ' + Object.keys(changes).length : 'Настройки сохранены' }}</span>
             <template v-if="dirty">
               <UButton color="neutral" variant="outline" label="Отменить" :disabled="busy" @click="discard" />
-              <UButton icon="i-lucide-check" :label="active ? 'Сохранить и перезапустить' : 'Сохранить'" :loading="busy" :disabled="stale || !online" @click="save" />
+              <UButton icon="i-lucide-check" :label="active && !status?.catalogOnly ? 'Сохранить и перезапустить' : 'Сохранить'" :loading="busy" :disabled="stale || !online || (active && status?.catalogOnly)" @click="save" />
             </template>
           </div>
         </template>

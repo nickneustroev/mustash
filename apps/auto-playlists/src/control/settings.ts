@@ -129,6 +129,9 @@ export class Settings {
     const errors = this.errors({ ...this.base, ...values }, this.enabled === true);
     if (Object.keys(errors).length) throw new InputError("Проверьте выделенные поля", errors);
     this.write({ values, revision: this.record.revision + 1, enabled: this.enabled ?? false });
+    const changed = parsed.data.values;
+    return { connectionChanged: "SPOTIFY_CLIENT_ID" in changed || "SPOTIFY_CLIENT_SECRET" in changed ||
+      "SPOTIFY_REDIRECT_URI" in changed || "DATABASE_URL" in changed };
   }
 
   connection() {

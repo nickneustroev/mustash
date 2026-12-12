@@ -9,6 +9,9 @@ import { Settings } from "../src/control/settings.js";
 import { Controller } from "../src/control/controller.js";
 import { panel } from "../src/control/server.js";
 import { SpotifyClient } from "../src/spotify/spotify-client.js";
+import { playlistValue } from "../src/shared/playlist-ref.js";
+import { createPlaylistRecentDefinitions } from "../src/features/playlist-recent/playlist-recent-definition.js";
+import { createMergedPlaylistDefinitions } from "../src/features/merged-playlists/merged-playlists-definition.js";
 import type { AuthManager } from "../src/spotify/auth-manager.js";
 
 vi.mock("node:child_process", async importOriginal => ({
@@ -50,6 +53,98 @@ function post(action: string, body: unknown, from = origin) {
 }
 
 describe("Mustash panel", () => {
+  it("loads the paginated Spotify library on demand through OAuth and the mandatory proxy without starting jobs", async () => {
+    const probe = createServer();
+    const callback = await listen(probe);
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    const network = vi.fn<typeof fetch>().mockImplementation(async url => {
+      const { pathname, searchParams } = new URL(String(url));
+      if (pathname === "/api/token") return Response.json({ access_token: "mock", refresh_token: "refresh", expires_in: 3600 });
+      if (pathname === "/v1/me") return Response.json({ id: "mock-user" });
+      if (pathname !== "/v1/me/playlists") throw Error("Unexpected request");
+      if (searchParams.has("offset")) return Response.json({ items: [null, { id: "b", name: "Mix", owner: { id: "Bob" } }], next: null });
+      return Response.json({
+        items: [{ id: "a", name: "Mix", owner: { display_name: "Alice" }, extra: "private" }],
+        next: "https://api.spotify.com/v1/me/playlists?offset=50",
+      });
+    });
+    const settings = new Settings(file, {
+      ...env, TRACK_MONITORING_ENABLED: "true", SAVED_RECENT_WINDOWS: "10", SPOTIFY_REDIRECT_URI: callback + "/callback",
+      SPOTIFY_PROXY_URL: "http://127.0.0.1:8888", SPOTIFY_PROXY_REQUIRED: "true", SPOTIFY_MIN_REQUEST_GAP_MS: "0",
+    }, 3030);
+    server.close();
+    controller = new Controller(settings, network);
+    origin = await listen(server = panel(controller));
+    expect(await (await post("playlists", {})).json()).toEqual({ items: null });
+    expect((await post("playlists", { refresh: true }, "https://example.com")).status).toBe(403);
+    expect(network).not.toHaveBeenCalled();
+    const request = post("playlists", { refresh: true });
+    await vi.waitFor(() => expect(controller.status.phase).toBe("authorizing"));
+    const concurrent = controller.playlists(true);
+    expect((await post("save", { revision: 0, values: {} })).status).toBe(400);
+    const redirect = await fetch(callback, { redirect: "manual" });
+    const state = new URL(redirect.headers.get("location")!).searchParams.get("state");
+    await fetch(callback + "/callback?state=" + state + "&code=test");
+    const items = [{ id: "a", name: "Mix", owner: "Alice" }, { id: "b", name: "Mix", owner: "Bob" }];
+    expect(await (await request).json()).toEqual({ items });
+    expect(await concurrent).toEqual(items);
+    expect(await controller.playlists(false)).toEqual(items);
+    expect(controller.status.phase).toBe("stopped");
+    expect(settings.enabled).toBeUndefined();
+    expect(network).toHaveBeenCalledTimes(4);
+    expect(network.mock.calls.every(([, options]) => options?.dispatcher)).toBe(true);
+    network.mockImplementation(async url => String(url).includes("/api/token")
+      ? Response.json({ access_token: "mock", refresh_token: "refresh", expires_in: 3600 })
+      : Response.json({}, { status: 429, headers: { "Retry-After": "1800" } }));
+    expect((await post("playlists", { refresh: true })).status).toBe(400);
+    expect(settings.blockedUntil).toBeGreaterThan(Date.now());
+    expect(await controller.playlists(false)).toEqual(items);
+    expect((await post("playlists", { refresh: true })).status).toBe(400);
+    expect(network).toHaveBeenCalledTimes(6);
+  });
+
+  it("cancels a one-off login without changing the saved startup mode", async () => {
+    const probe = createServer();
+    const callback = await listen(probe);
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    await controller.command("save", { revision: 0, values: { ...env, SPOTIFY_REDIRECT_URI: callback + "/callback" } });
+    controller.settings.setEnabled(true);
+    const pending = post("playlists", { refresh: true });
+    await vi.waitFor(() => expect(controller.status.phase).toBe("authorizing"));
+    await controller.command("stop", {});
+    expect((await pending).status).toBe(400);
+    expect(controller.status.phase).toBe("stopped");
+    expect(controller.settings.enabled).toBe(true);
+  });
+
+  it("uses selected IDs for merges, exclusions and recent tracks while retaining exact ENV name lookup", async () => {
+    const name = "Rock:+;= Музыка";
+    const source = playlistValue({ id: "second", name });
+    const exclude = playlistValue({ id: "skip", name: "Skip" });
+    const settings = new Settings(file, env, 3030);
+    settings.save({ revision: 0, values: {
+      AUTO_PLAYLISTS_MERGED_PLAYLISTS: "Mix=Legacy+" + source,
+      AUTO_PLAYLISTS_RECENT_FROM_PLAYLISTS: source + ":5", EXCLUDE_PLAYLIST_TITLE: exclude,
+    } });
+    const cfg = new Settings(file, env, 3030).config();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const options = { logger, playlistPrefix: "", playlistSuffix: "[AUTO]" };
+    const lookup = vi.fn(async () => ({ id: "first", name: "Legacy" }));
+    const items = vi.fn(async (id: string) => (id === "second" ? ["remove", "keep"] : ["remove"]).map(track => ({
+      trackUri: "spotify:track:" + track, addedAt: null,
+    })));
+    const client = { findPlaylistByName: lookup, getPlaylistItems: items } as unknown as SpotifyClient;
+    const [recent] = createPlaylistRecentDefinitions({ ...options, configs: cfg.autoPlaylistsRecentFromPlaylists,
+      coverColor: "000000", excludePlaylistName: cfg.excludePlaylistTitle });
+    expect(recent.playlistName).toBe(name + " 5 [AUTO]");
+    expect(await recent.resolveTrackUrisAsync!(client)).toEqual(["spotify:track:keep"]);
+    expect(lookup).not.toHaveBeenCalled();
+    const [merge] = createMergedPlaylistDefinitions({ ...options, merges: cfg.autoPlaylistsMergedPlaylists });
+    expect(merge.playlistDescription).toContain(name);
+    expect(await merge.resolveTrackUrisAsync!(client)).toContain("spotify:track:keep");
+    expect(lookup).toHaveBeenCalledExactlyOnceWith("Legacy");
+  });
+
   it("shows effective credentials only on connection and preserves them on unrelated edits", async () => {
     const url = origin + "/api/connection";
     const headers = { Origin: origin, "Content-Type": "application/json", "X-Mustash-View": "connection" };
@@ -212,6 +307,10 @@ describe("Mustash panel", () => {
       expect(cli.status.phase).toBe("running");
       expect(cli.status.cycles).toEqual({});
       expect(network).toHaveBeenCalledTimes(9);
+      expect(await cli.playlists(false)).toEqual([{ id: "target", name: "RECENT 1 [AUTO]", owner: "" }]);
+      expect(await cli.playlists(false)).toHaveLength(1);
+      expect(network).toHaveBeenCalledTimes(10);
+      expect(cli.status.phase).toBe("running");
     } finally { await cli.shutdown(); }
   });
 

@@ -1,5 +1,6 @@
 import type { MergedPlaylistConfig } from "../../core/config.js";
 import { t } from "../../i18n/index.js";
+import { playlistLabel } from "../../shared/playlist-ref.js";
 import type { Logger, PlaylistItem, SavedTrackItem } from "../../shared/types.js";
 import type { SpotifyClient } from "../../spotify/spotify-client.js";
 import { extractTrackId } from "../exclude-playlist/exclude-playlist.js";
@@ -24,7 +25,7 @@ export function createMergedPlaylistDefinitions(
   return options.merges.map((merge) => ({
     key: `merged:${encodeURIComponent(merge.targetName)}`,
     playlistName: buildMergedPlaylistName(options.playlistPrefix, options.playlistSuffix, merge.targetName),
-    playlistDescription: `Auto-maintained merge of: ${merge.sourceNames.join(", ")}.`,
+    playlistDescription: `Auto-maintained merge of: ${merge.sourceNames.map(playlistLabel).join(", ")}.`,
     resolveTrackUris: () => [],
     async resolveTrackUrisAsync(
       spotifyClient: SpotifyClient,
@@ -83,7 +84,7 @@ async function collectMergedSourceItems(
       collectedItems.push(...(await context.getPlaylistItems(source.id)));
     } catch (error) {
       logger.warn(
-        t("mergedPlaylistSourceFetchFailed", merge.targetName, sourceName, (error as Error).message),
+        t("mergedPlaylistSourceFetchFailed", merge.targetName, playlistLabel(sourceName), (error as Error).message),
       );
       continue;
     }

@@ -1,4 +1,5 @@
 import { t } from "../../i18n/index.js";
+import { playlistRef, playlistLabel } from "../../shared/playlist-ref.js";
 import type { Logger, PlaylistItem } from "../../shared/types.js";
 import type { SpotifyClient } from "../../spotify/spotify-client.js";
 import { extractTrackId } from "../exclude-playlist/exclude-playlist.js";
@@ -25,7 +26,8 @@ export function createPlaylistResolveContext(
   function findPlaylistByName(name: string): Promise<SpotifyPlaylistRef | null> {
     let promise = playlistsByName.get(name);
     if (!promise) {
-      promise = spotifyClient.findPlaylistByName(name);
+      const source = playlistRef(name);
+      promise = source ? Promise.resolve(source) : spotifyClient.findPlaylistByName(name);
       playlistsByName.set(name, promise);
       promise.catch(() => playlistsByName.delete(name));
     }
@@ -58,7 +60,7 @@ export function createPlaylistResolveContext(
       return await loadExcludedTrackIds(playlistName);
     } catch (error) {
       excludedByName.delete(playlistName);
-      logger.warn(t("excludePlaylistLookupFailed", playlistName, (error as Error).message));
+      logger.warn(t("excludePlaylistLookupFailed", playlistLabel(playlistName), (error as Error).message));
       return new Set();
     }
   }
