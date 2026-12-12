@@ -7,12 +7,14 @@ import Overview from "./Overview.vue";
 import Journal from "./Journal.vue";
 
 const SettingsPage = defineAsyncComponent(() => import("./SettingsPage.vue"));
+const EnvPage = defineAsyncComponent(() => import("./EnvPage.vue"));
 const menu = [
   { to:"/", label:"Обзор", icon:"i-lucide-layout-dashboard" },
   { to:"/connection", label:"Подключение", icon:"i-lucide-plug" },
   { to:"/playlists", label:"Автоплейлисты", icon:"i-lucide-list-music" },
   { to:"/settings", label:"Настройки", icon:"i-lucide-settings-2" },
   { to:"/journal", label:"Журнал", icon:"i-lucide-scroll-text" },
+  { to:"/env", label:"ENV", icon:"i-lucide-file-key" },
 ].map(item => ({ ...item, exact: true }));
 const route = useRoute();
 const dark = ref(document.documentElement.classList.contains("dark"));
@@ -88,8 +90,9 @@ useStream();
           </UAlert>
           <Overview v-if="page.to === '/'" />
           <Journal v-else-if="page.to === '/journal'" />
+          <EnvPage v-else-if="page.to === '/env'" />
           <SettingsPage v-else :page="page.to.slice(1)" />
-          <div v-if="dirty || success" class="sticky bottom-4 z-10 flex flex-wrap items-center gap-3 rounded-xl border border-default bg-elevated p-4 shadow-lg">
+          <div v-if="page.to !== '/env' && (dirty || success)" class="sticky bottom-4 z-10 flex flex-wrap items-center gap-3 rounded-xl border border-default bg-elevated p-4 shadow-lg">
             <span class="mr-auto text-sm">{{ dirty ? 'Изменено полей: ' + Object.keys(changes).length : 'Настройки сохранены' }}</span>
             <template v-if="dirty">
               <UButton color="neutral" variant="ghost" label="Отменить" :disabled="busy" @click="discard" />

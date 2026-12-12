@@ -38,8 +38,12 @@ function validateUrl(key: Field, value: string) {
 export class Settings {
   private record: z.output<typeof persisted>;
   private readonly base: Values = {};
+  private readonly launchFlags: Record<string, string> = {};
 
   constructor(private readonly file: string, env: NodeJS.ProcessEnv, private readonly port: number) {
+    for (const flag of ["MUSTASH_CLI", "MUSTASH_SETUP"]) {
+      if (env[flag] !== undefined) this.launchFlags[flag] = env[flag];
+    }
     for (const key of keys) {
       const value = env[key];
       if (value !== undefined) this.base[key] = value;
@@ -58,6 +62,8 @@ export class Settings {
   get databaseUrl() { return this.merged.DATABASE_URL?.trim(); }
   get stateFile() { return join(dirname(this.file), "app-state.json"); }
   get blockedUntil() { return this.record.blockedUntil; }
+  // Only for the dedicated ENV view. Never include these in view(), logs or SSE.
+  launchEnvironment() { return { ...this.base, ...this.launchFlags }; }
   private get merged() { return { ...this.base, ...this.record.values }; }
 
   private write(patch: Partial<typeof this.record>) {

@@ -10,6 +10,8 @@ import { Settings } from "../control/settings.js";
 import { panel } from "../control/server.js";
 
 async function main() {
+  // A local .env must not expose the panel outside the loopback interface.
+  const container = process.env.MUSTASH_CONTAINER === "true";
   loadAppEnv();
   const cli = process.argv.includes("--cli") || (!process.argv.includes("--setup") && process.env.MUSTASH_CLI === "true");
   const setup = !cli && (process.argv.includes("--setup") || process.env.MUSTASH_SETUP === "true");
@@ -24,7 +26,7 @@ async function main() {
   const server = cli ? null : panel(controller);
 
   if (server) {
-    server.listen(3030, process.env.MUSTASH_CONTAINER === "true" ? "0.0.0.0" : "127.0.0.1");
+    server.listen(3030, container ? "0.0.0.0" : "127.0.0.1");
     await once(server, "listening");
     logger.info("Mustash · http://127.0.0.1:3030");
   }

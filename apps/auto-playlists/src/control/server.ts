@@ -1,5 +1,5 @@
 import { createServer, type ServerResponse } from "node:http";
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import type { Controller } from "./controller.js";
 import { InputError } from "./settings.js";
@@ -29,7 +29,19 @@ function subscribe(res: ServerResponse, controller: Controller) {
   });
 }
 
-export function panel(controller: Controller, root = resolve("apps/web/dist")) {
+async function readEnvFile(path: string) {
+  try {
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.nlink !== 1) throw new InputError("Просмотр доступен только для обычного файла .env без ссылок.");
+    if (stat.size > 1024 * 1024) throw new InputError("Файл .env больше 1 МиБ.");
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+export function panel(controller: Controller, root = resolve("apps/web/dist"), envPath = resolve(".env")) {
   return createServer(async (req, res) => {
     const reply = (code: number, body: unknown) => {
       res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
@@ -61,8 +73,15 @@ export function panel(controller: Controller, root = resolve("apps/web/dist")) {
         res.end(content);
         return;
       }
-      if (req.method !== "POST" || !/^\/api\/(save|stop|start)$/.test(path)) return reply(404, {});
+      if (req.method !== "POST" || !/^\/api\/(save|stop|start|env)$/.test(path)) return reply(404, {});
       if (!origin || req.headers["content-type"] !== "application/json") return reply(403, {});
+      if (path === "/api/env") {
+        if (req.headers["x-mustash-view"] !== "env") return reply(403, {});
+        return reply(200, {
+          file: await readEnvFile(envPath),
+          variables: controller.settings.launchEnvironment(),
+        });
+      }
       let raw = "";
       req.setEncoding("utf8");
       for await (const chunk of req) {

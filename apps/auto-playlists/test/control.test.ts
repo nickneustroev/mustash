@@ -2,7 +2,7 @@ import "reflect-metadata";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Settings } from "../src/control/settings.js";
@@ -34,7 +34,7 @@ beforeEach(async () => {
   dir = mkdtempSync("temp/panel-");
   file = join(dir, "mustash.json");
   controller = new Controller(new Settings(file, {}, 3030), vi.fn(() => { throw Error("No network"); }));
-  origin = await listen(server = panel(controller));
+  origin = await listen(server = panel(controller, undefined, join(dir, ".env")));
 });
 afterEach(async () => {
   server.close();
@@ -50,6 +50,38 @@ function post(action: string, body: unknown, from = origin) {
 }
 
 describe("Mustash panel", () => {
+  it("only exposes the original file and launch variables to the dedicated local ENV view", async () => {
+    const path = join(dir, ".env");
+    const content = "# local\r\nSPOTIFY_CLIENT_SECRET=file-only\r\nDATABASE_URL=postgresql://test:mock@localhost/db\r\n";
+    writeFileSync(path, content);
+    await controller.command("save", { revision: 0, values: { SPOTIFY_CLIENT_SECRET: "panel-only" } });
+    const headers = { Origin: origin, "Content-Type": "application/json", "X-Mustash-View": "env" };
+    const url = origin + "/api/env";
+    expect((await fetch(url)).status).toBe(404);
+    expect((await post("env", {})).status).toBe(403);
+    expect((await fetch(url, { method: "POST", headers: { ...headers, Origin: "https://example.com" } })).status).toBe(403);
+    const response = await fetch(url, { method: "POST", headers, body: "{}" });
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ file: content, variables: {} });
+    expect((await post("env/save", { text: "APP_LOCALE=RU" })).status).toBe(404);
+    expect(readFileSync(path, "utf8")).toBe(content);
+    const ordinary = await fetch(origin + "/api/settings").then(r => r.text());
+    expect(ordinary + JSON.stringify(controller.journal)).not.toMatch(/file-only|panel-only|postgresql:\/\//);
+  });
+
+  it("shows only Mustash launch variables without creating a missing file", async () => {
+    const initial = { ...env, APP_LOCALE: "EN", MUSTASH_SETUP: "true" };
+    const settings = new Settings(file, { ...initial, UNRELATED_SECRET: "unrelated" }, 3030);
+    settings.save({ revision: 0, values: { APP_LOCALE: "RU" } });
+    expect(settings.launchEnvironment()).toEqual(initial);
+    expect(settings.view().values.APP_LOCALE).toBe("RU");
+    const response = await fetch(origin + "/api/env", {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Mustash-View": "env" },
+    });
+    expect(await response.json()).toEqual({ file: null, variables: {} });
+    expect(existsSync(join(dir, ".env"))).toBe(false);
+  });
+
   it("serves setup and SSE without credentials, rejects cross-site commands and invalid settings", async () => {
     await controller.boot(false, false);
     expect(controller.status.phase).toBe("stopped");
