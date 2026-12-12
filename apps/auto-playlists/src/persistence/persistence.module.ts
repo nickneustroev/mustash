@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import type { PrismaClient } from "@prisma/client";
 import { type AppConfig } from "../core/config.js";
 import { CoreModule } from "../core/core.module.js";
+import { currentRun } from "../core/run.js";
 import {
   APP_STATE_REPOSITORY,
   APP_CONFIG,
@@ -44,7 +45,7 @@ import type { AppStateRepository, ArchiveRepository, HistoryRepository } from ".
       provide: APP_STATE_REPOSITORY,
       inject: [PRISMA_CLIENT, APP_LOGGER],
       useFactory: (prisma: PrismaClient | null, log: Logger): AppStateRepository => {
-        const fallback = new FileAppStateRepository();
+        const fallback = new FileAppStateRepository(currentRun()?.stateFile);
         return prisma
           ? new ResilientAppStateRepository(new PrismaAppStateRepository(prisma, log), fallback)
           : fallback;

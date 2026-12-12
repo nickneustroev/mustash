@@ -19,6 +19,7 @@ import type { DatabaseFeatures } from "../persistence/database-features.js";
 import type { Logger } from "../shared/types.js";
 import type { AuthManager } from "../spotify/auth-manager.js";
 import { t } from "../i18n/index.js";
+import { currentRun, progress } from "../core/run.js";
 import type { SpotifyClient } from "../spotify/spotify-client.js";
 import type { TrackWatcher } from "./track-watcher.js";
 
@@ -45,11 +46,21 @@ export class AutoPlaylistsOrchestratorService implements OnModuleInit, OnApplica
   ) {}
 
   public async onModuleInit(): Promise<void> {
+    // Managed runs start after Nest bootstraps so even failed OAuth can be closed.
+    if (!currentRun()) await this.start();
+  }
+
+  public async start(): Promise<void> {
+    currentRun()?.signal.throwIfAborted();
     this.log.info(t("configLoaded", JSON.stringify(getSafeConfigForLogs(this.cfg))));
     await this.authManager.initialize();
+    currentRun()?.signal.throwIfAborted();
+    progress({ authenticated: true, phase: "starting" });
     this.log.info(t("spotifyAuthReady"));
     await this.spotifyClient.initializeTransport();
     await this.databaseFeatures.initialize();
+    currentRun()?.signal.throwIfAborted();
+    if (currentRun()) progress({ database: this.databaseFeatures.isPersistenceEnabled(), phase: "running" });
 
     if (this.cfg.trackMonitoringEnabled) {
       this.watcher.start();
@@ -79,11 +90,14 @@ export class AutoPlaylistsOrchestratorService implements OnModuleInit, OnApplica
     this.shuttingDown = true;
 
     this.log.info(t("stopping", signal ?? "app.close"));
-    this.watcher.stop();
-    this.autoPlaylistsFrequentSyncService?.stop();
-    this.autoPlaylistsRareSyncService?.stop();
-    this.autoPlaylistsMergedSyncService?.stop();
-    this.autoPlaylistsPlaylistRecentSyncService?.stop();
+    await Promise.all([
+      this.watcher.stop(),
+      this.autoPlaylistsFrequentSyncService?.stop(),
+      this.autoPlaylistsRareSyncService?.stop(),
+      this.autoPlaylistsMergedSyncService?.stop(),
+      this.autoPlaylistsPlaylistRecentSyncService?.stop(),
+    ]);
+    await this.spotifyClient.close?.();
     await this.prisma?.$disconnect();
   }
 }

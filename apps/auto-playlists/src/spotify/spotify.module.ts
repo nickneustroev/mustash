@@ -66,6 +66,7 @@ const AUTO_PLAYLISTS_OAUTH_SCOPES = [
             requestTimeoutMs: cfg.requestTimeoutMs,
             minRequestGapMs: cfg.spotifyMinRequestGapMs,
             spotifyProxyUrl: cfg.spotifyProxyUrl,
+            spotifyProxyRequired: cfg.spotifyProxyRequired,
           } satisfies SpotifyClientConfig,
           log,
           fetchImpl,

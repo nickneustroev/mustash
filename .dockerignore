@@ -1,4 +1,13 @@
 node_modules
+temp
+data
+.agents
+apps/web/dist
+apps/web/node_modules
+apps/web/*.d.ts
+apps/auto-playlists/dist
+.env.*
+docs
 dist
 .git
 .history-state.json

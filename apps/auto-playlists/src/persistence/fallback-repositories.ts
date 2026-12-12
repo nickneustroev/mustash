@@ -67,9 +67,9 @@ export class FileAppStateRepository implements AppStateRepository {
   }
 
   private async writeValues(values: AppStateFilePayload): Promise<void> {
-    await mkdir(dirname(this.filePath), { recursive: true });
+    await mkdir(dirname(this.filePath), { recursive: true, mode: 0o700 });
     const tempPath = `${this.filePath}.${process.pid}.tmp`;
-    await writeFile(tempPath, `${JSON.stringify(values, null, 2)}\n`, "utf8");
+    await writeFile(tempPath, `${JSON.stringify(values, null, 2)}\n`, { mode: 0o600 });
     await rename(tempPath, this.filePath);
   }
 }

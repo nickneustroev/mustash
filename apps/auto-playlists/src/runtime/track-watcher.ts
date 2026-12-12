@@ -3,6 +3,7 @@ import { decideTrackEvent, type TrackDecisionState } from "./track-decision.js";
 import type { Logger, PlaybackSnapshot } from "../shared/types.js";
 import type { SpotifyClient } from "../spotify/spotify-client.js";
 import { t } from "../i18n/index.js";
+import { progress } from "../core/run.js";
 import type { ConsoleNotifier } from "./console-notifier.js";
 
 interface TrackWatcherOptions {
@@ -13,6 +14,7 @@ interface TrackWatcherOptions {
 export class TrackWatcher {
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
+  private active?: Promise<void>;
   private state: TrackDecisionState = {
     initialized: false,
     lastReportedTrackId: null,
@@ -32,12 +34,13 @@ export class TrackWatcher {
     this.scheduleNextTick(0);
   }
 
-  public stop(): void {
+  public async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    await this.active;
     this.logger.info(t("trackWatcherStopped"));
   }
 
@@ -46,7 +49,7 @@ export class TrackWatcher {
       return;
     }
     this.timer = setTimeout(() => {
-      void this.tick();
+      this.active = this.tick();
     }, delayMs);
   }
 
@@ -55,6 +58,8 @@ export class TrackWatcher {
 
     try {
       const snapshot = await this.spotifyClient.getCurrentlyPlaying();
+      if (this.stopped) return;
+      progress({ track: snapshot, polledAt: Date.now(), pollFailed: false });
       const decision = decideTrackEvent(this.state, snapshot);
       this.state = decision.nextState;
 
@@ -65,6 +70,7 @@ export class TrackWatcher {
         }
       }
     } catch (error) {
+      progress({ pollFailed: true });
       if (error instanceof SpotifyRateLimitError) {
         delayMs = calculateBackoffDelayMs(
           this.opts.pollIntervalMs,

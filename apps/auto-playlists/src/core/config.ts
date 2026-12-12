@@ -43,7 +43,7 @@ const hexColorSchema = (defaultValue: string) =>
   optionalEnv(z.string()).transform((value) => parseOptionalHexColor(value, defaultValue));
 const playlistSuffixSchema = optionalEnv(z.string()).transform((value) => parsePlaylistSuffix(value));
 
-const schema = z.object({
+export const configSchema = z.object({
   SPOTIFY_CLIENT_ID: z.string().min(1),
   SPOTIFY_CLIENT_SECRET: z.string().min(1),
   SPOTIFY_REDIRECT_URI: optionalEnv(z.string().url()).default(DEFAULT_SPOTIFY_REDIRECT_URI),
@@ -76,6 +76,8 @@ const schema = z.object({
   AUTO_PLAYLISTS_RECENT_FROM_PLAYLISTS: recentFromPlaylistsSchema,
   EXCLUDE_PLAYLIST_TITLE: optionalEnv(z.string().trim()).default(""),
   SPOTIFY_PROXY_URL: optionalEnv(z.string()).default(""),
+  SPOTIFY_PROXY_REQUIRED: optionalEnv(z.enum(["true", "false"])).transform(v => v === "true"),
+  PORT: optionalEnv(z.coerce.number().int().min(1).max(65535)),
   APP_LOCALE: optionalEnv(z.enum(["EN", "RU"])).default(DEFAULT_APP_LOCALE),
 });
 
@@ -102,13 +104,19 @@ export interface AppConfig {
   autoPlaylistsRecentFromPlaylists: PlaylistRecentConfig[];
   excludePlaylistTitle: string;
   spotifyProxyUrl: string;
+  spotifyProxyRequired: boolean;
+  callbackPort: number;
   appLocale: "EN" | "RU";
 }
 
 export function loadConfig(): AppConfig {
   loadAppEnv();
-  assertSpotifyCredentialsConfigured(process.env);
-  const parsed = schema.safeParse(process.env);
+  return parseConfig(process.env);
+}
+
+export function parseConfig(input: NodeJS.ProcessEnv): AppConfig {
+  assertSpotifyCredentialsConfigured(input);
+  const parsed = configSchema.safeParse(input);
 
   if (!parsed.success) {
     const details = parsed.error.issues
@@ -118,6 +126,9 @@ export function loadConfig(): AppConfig {
   }
 
   const env = parsed.data;
+  if (env.SPOTIFY_PROXY_REQUIRED && !env.SPOTIFY_PROXY_URL) {
+    throw new Error("SPOTIFY_PROXY_URL: укажите адрес обязательного прокси.");
+  }
 
   return {
     spotifyClientId: env.SPOTIFY_CLIENT_ID,
@@ -142,6 +153,8 @@ export function loadConfig(): AppConfig {
     autoPlaylistsRecentFromPlaylists: env.AUTO_PLAYLISTS_RECENT_FROM_PLAYLISTS,
     excludePlaylistTitle: env.EXCLUDE_PLAYLIST_TITLE,
     spotifyProxyUrl: env.SPOTIFY_PROXY_URL,
+    spotifyProxyRequired: env.SPOTIFY_PROXY_REQUIRED,
+    callbackPort: env.PORT ?? (Number(new URL(env.SPOTIFY_REDIRECT_URI).port) || 3000),
     appLocale: env.APP_LOCALE,
   };
 }
@@ -160,7 +173,7 @@ function assertSpotifyCredentialsConfigured(env: NodeJS.ProcessEnv): void {
   throw new Error(buildMissingSpotifyCredentialsMessage(locale, missingKeys));
 }
 
-function loadAppEnv(): void {
+export function loadAppEnv(): void {
   if (process.env.NODE_ENV === "test" || process.env.VITEST_WORKER_ID) {
     return;
   }

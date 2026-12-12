@@ -4,6 +4,7 @@ import { SpotifyRateLimitError } from "../../shared/errors.js";
 import type { Logger } from "../../shared/types.js";
 import type { SpotifyClient } from "../../spotify/spotify-client.js";
 import { t } from "../../i18n/index.js";
+import { currentRun, type Cycle } from "../../core/run.js";
 import type { AutoPlaylistDefinition } from "./auto-playlist-definition.js";
 import { fetchExcludedTrackIds } from "../exclude-playlist/exclude-playlist.js";
 import {
@@ -47,6 +48,7 @@ export class AutoPlaylistsSyncService {
   private timer: NodeJS.Timeout | null = null;
   private initialTimer: NodeJS.Timeout | null = null;
   private running = false;
+  private drained: Promise<void> = Promise.resolve();
   private stopped = true;
   private nextAllowedSyncAtEpochMs = 0;
   private readonly playlistIdsByDefinitionKey = new Map<string, string>();
@@ -92,7 +94,7 @@ export class AutoPlaylistsSyncService {
     );
   }
 
-  public stop(): void {
+  public stop(): Promise<void> {
     this.stopped = true;
     if (this.initialTimer) {
       clearTimeout(this.initialTimer);
@@ -103,6 +105,17 @@ export class AutoPlaylistsSyncService {
       this.timer = null;
     }
     this.logger.info(t("syncStopped", this.options.syncModeName));
+    return this.drained;
+  }
+
+  private report(phase: Cycle["phase"], result: Partial<Cycle> = {}): void {
+    const run = currentRun();
+    if (!run || run.signal.aborted) return;
+    const mode = this.options.syncModeName;
+    run.status.cycles[mode] = {
+      ...run.status.cycles[mode], total: this.options.definitions.length, phase, ...result,
+    };
+    run.changed();
   }
 
   public async syncNow(): Promise<void> {
@@ -114,9 +127,14 @@ export class AutoPlaylistsSyncService {
     }
 
     this.running = true;
+    let finish!: () => void;
+    this.drained = new Promise(resolve => { finish = resolve; });
+    this.report("queued");
     try {
       const runExclusive = this.options.runExclusive ?? defaultRunExclusive;
       await runExclusive(this.options.syncModeName, async () => {
+        if (this.stopped) return;
+        this.report("running");
         this.logger.info(t("syncCycleStarted", this.options.syncLogLabel ?? this.options.syncModeName));
         const resolveContext: PlaylistResolveContext = createPlaylistResolveContext(
           this.spotifyClient,
@@ -145,6 +163,7 @@ export class AutoPlaylistsSyncService {
         let syncedPlaylists = 0;
 
         for (const definition of this.options.definitions) {
+          if (this.stopped) return;
           let playlistId = this.playlistIdsByDefinitionKey.get(definition.key);
           if (!playlistId) {
             continue;
@@ -214,17 +233,20 @@ export class AutoPlaylistsSyncService {
           this.logger.info(t("playlistUpdated", definition.playlistName));
         }
 
+        const operations = this.spotifyClient.consumeCompletedRequestCount?.() ?? 0;
+        this.report("done", { at: Date.now(), updated: syncedPlaylists, operations });
         this.logger.info(
           t(
             "syncCycleCompleted",
             this.options.syncLogLabel ?? this.options.syncModeName,
             syncedPlaylists,
             this.options.definitions.length,
-            this.spotifyClient.consumeCompletedRequestCount?.() ?? 0,
+            operations,
           ),
         );
       });
     } catch (error) {
+      this.report("error", { at: Date.now() });
       if (error instanceof SpotifyRateLimitError) {
         this.nextAllowedSyncAtEpochMs = Date.now() + error.retryAfterSeconds * 1000;
         this.logger.warn(
@@ -240,11 +262,13 @@ export class AutoPlaylistsSyncService {
     } finally {
       this.currentResolveContext = null;
       this.running = false;
+      finish();
     }
   }
 
   private async ensurePlaylists(): Promise<void> {
     for (const definition of this.options.definitions) {
+      if (this.stopped) return;
       if (this.playlistIdsByDefinitionKey.has(definition.key)) {
         continue;
       }

@@ -1,36 +1,47 @@
 import "reflect-metadata";
-import { NestFactory } from "@nestjs/core";
-import { AppModule } from "./app.module.js";
-import { loadConfig } from "./config.js";
-import { initLocale, t } from "../i18n/index.js";
+import { once } from "node:events";
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { loadAppEnv } from "./config.js";
 import { logger } from "./logger.js";
+import { Controller } from "../control/controller.js";
+import { Settings } from "../control/settings.js";
+import { panel } from "../control/server.js";
 
-async function main(): Promise<void> {
-  const cfg = loadConfig();
-  initLocale(cfg.appLocale);
+async function main() {
+  loadAppEnv();
+  const cli = process.argv.includes("--cli") || (!process.argv.includes("--setup") && process.env.MUSTASH_CLI === "true");
+  const setup = !cli && (process.argv.includes("--setup") || process.env.MUSTASH_SETUP === "true");
+  const settings = new Settings(resolve("temp/mustash.json"), process.env, cli ? 0 : 3030);
+  if (process.argv.includes("--migrate") && settings.databaseUrl) {
+    const prisma = createRequire(import.meta.url).resolve("prisma/build/index.js");
+    execFileSync(process.execPath, [prisma, "migrate", "deploy"], {
+      env: { ...process.env, DATABASE_URL: settings.databaseUrl }, stdio: "inherit",
+    });
+  }
+  const controller = new Controller(settings);
+  const server = cli ? null : panel(controller);
 
-  const app = await NestFactory.createApplicationContext(AppModule, { logger: false });
-
-  let shuttingDown = false;
-  const shutdown = async (signal: string) => {
-    if (shuttingDown) {
-      return;
-    }
-    shuttingDown = true;
-    logger.info(t("receivedSignalShuttingDown", signal));
-    await app.close();
-    process.exit(0);
+  if (server) {
+    server.listen(3030, process.env.MUSTASH_CONTAINER === "true" ? "0.0.0.0" : "127.0.0.1");
+    await once(server, "listening");
+    logger.info("Mustash · http://127.0.0.1:3030");
+  }
+  let closing = false;
+  const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    server?.close();
+    server?.closeAllConnections();
+    await controller.shutdown();
   };
-
-  process.on("SIGINT", () => {
-    void shutdown("SIGINT");
-  });
-  process.on("SIGTERM", () => {
-    void shutdown("SIGTERM");
-  });
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  await controller.boot(setup, cli);
 }
 
-void main().catch((error) => {
+void main().catch(error => {
   logger.error((error as Error).message);
-  process.exit(1);
+  process.exitCode = 1;
 });

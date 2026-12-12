@@ -1,4 +1,6 @@
 import { ProxyAgent } from "undici";
+import { currentRun, progress } from "../core/run.js";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   Logger,
   PlaybackSnapshot,
@@ -79,7 +81,7 @@ export class SpotifyClient {
   private readonly cfg: SpotifyClientConfig;
   private readonly log: Logger;
   private readonly fetchImpl: typeof fetch;
-  private readonly proxyDispatcher: unknown | null;
+  private readonly proxyDispatcher: ProxyAgent | null;
   private transportMode: TransportMode;
   private rateLimitedUntilEpochMs = 0;
   private lastRequestStartedAtEpochMs = 0;
@@ -99,7 +101,13 @@ export class SpotifyClient {
     this.log = log;
     this.fetchImpl = fetchImpl;
     this.proxyDispatcher = cfg.spotifyProxyUrl ? new ProxyAgent(cfg.spotifyProxyUrl) : null;
-    this.transportMode = "direct";
+    if (cfg.spotifyProxyRequired && !this.proxyDispatcher) throw new Error("Не указан обязательный прокси.");
+    this.transportMode = cfg.spotifyProxyRequired ? "proxy" : "direct";
+    this.rateLimitedUntilEpochMs = currentRun()?.status.blockedUntil ?? 0;
+  }
+
+  public async close(): Promise<void> {
+    await this.proxyDispatcher?.close();
   }
 
   public async initializeTransport(): Promise<void> {
@@ -107,10 +115,14 @@ export class SpotifyClient {
       const proxyValidation = await this.validateConnection("proxy");
       if (proxyValidation.ok) {
         this.transportMode = "proxy";
+        progress({ transport: "proxy" });
         this.log.info(t("spotifyProxyValidatedUsingProxy"));
         return;
       }
 
+      if (this.cfg.spotifyProxyRequired) {
+        throw new Error("Нет доступа к Spotify через обязательный прокси. Прямое подключение отключено.");
+      }
       this.transportMode = "direct";
       this.log.warn(t("spotifyProxyConfiguredButFailedUsingDirect", proxyValidation.message));
     }
@@ -119,6 +131,7 @@ export class SpotifyClient {
     if (!directValidation.ok) {
       throw new Error(t("spotifyDirectConnectionFailed", directValidation.message));
     }
+    progress({ transport: this.transportMode });
   }
 
   public async getCurrentlyPlaying(): Promise<PlaybackSnapshot | null> {
@@ -404,6 +417,7 @@ export class SpotifyClient {
     rateLimitRetryAttempts = SpotifyClient.RATE_LIMIT_RETRY_ATTEMPTS,
     modeOverride?: TransportMode,
   ): Promise<Response> {
+    if (init.method === "GET") currentRun()?.signal.throwIfAborted();
     await this.waitForRateLimitWindow();
     await this.waitForRequestGap();
 
@@ -456,6 +470,7 @@ export class SpotifyClient {
 
       if (this.shouldRetryWithProxy(response.status, payload)) {
         this.transportMode = "proxy";
+        progress({ transport: "proxy" });
         this.log.warn(t("spotifyGeoBlockProxy"));
         return this.requestWithAuthInternal(
           url,
@@ -566,6 +581,7 @@ export class SpotifyClient {
 
       return { ok: true };
     } catch (error) {
+      if (error instanceof SpotifyRateLimitError || currentRun()?.signal.aborted) throw error;
       return {
         ok: false,
         message: error instanceof Error ? error.message : String(error),
@@ -578,6 +594,7 @@ export class SpotifyClient {
       Date.now() + Math.max(0, retryAfterSeconds) * 1000 + SpotifyClient.RATE_LIMIT_BUFFER_MS;
     if (candidateEpochMs > this.rateLimitedUntilEpochMs) {
       this.rateLimitedUntilEpochMs = candidateEpochMs;
+      currentRun()?.blocked(candidateEpochMs);
     }
   }
 
@@ -671,6 +688,8 @@ function parseRetryAfterSeconds(retryAfterHeader: string | null): number {
 }
 
 function sleep(ms: number): Promise<void> {
+  const signal = currentRun()?.signal;
+  if (signal) return delay(ms, undefined, { signal });
   return new Promise((resolve) => {
     setTimeout(resolve, Math.max(0, ms));
   });

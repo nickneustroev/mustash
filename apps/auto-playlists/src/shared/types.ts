@@ -66,4 +66,5 @@ export interface SpotifyClientConfig {
   requestTimeoutMs: number;
   minRequestGapMs: number;
   spotifyProxyUrl: string;
+  spotifyProxyRequired?: boolean;
 }

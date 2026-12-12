@@ -1,3 +1,5 @@
+import { currentRun } from "../core/run.js";
+
 export type SyncRunner = <T>(modeName: string, run: () => Promise<T>) => Promise<T>;
 
 export function createSyncRunner(gapMs: number): SyncRunner {
@@ -23,11 +25,18 @@ export function createSyncRunner(gapMs: number): SyncRunner {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
-    if (ms <= 0) {
+    const signal = currentRun()?.signal;
+    if (ms <= 0 || signal?.aborted) {
       resolve();
       return;
     }
 
-    setTimeout(resolve, ms);
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener("abort", finish, { once: true });
   });
 }

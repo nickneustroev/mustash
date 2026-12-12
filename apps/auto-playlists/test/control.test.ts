@@ -1,0 +1,198 @@
+import "reflect-metadata";
+import { once } from "node:events";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Settings } from "../src/control/settings.js";
+import { Controller } from "../src/control/controller.js";
+import { panel } from "../src/control/server.js";
+import { SpotifyClient } from "../src/spotify/spotify-client.js";
+import type { AuthManager } from "../src/spotify/auth-manager.js";
+
+vi.mock("node:child_process", async importOriginal => ({
+  ...await importOriginal(),
+  exec: vi.fn(() => { throw Error("Unexpected browser launch"); }),
+}));
+
+const env = { SPOTIFY_CLIENT_ID: "fake-client", SPOTIFY_CLIENT_SECRET: "fake-credential", TRACK_MONITORING_ENABLED: "false" };
+let dir: string;
+let file: string;
+let controller: Controller;
+let server: Server;
+let origin: string;
+
+async function listen(target: Server) {
+  target.listen(0, "127.0.0.1");
+  await once(target, "listening");
+  return "http://127.0.0.1:" + (target.address() as AddressInfo).port;
+}
+
+beforeEach(async () => {
+  mkdirSync("temp", { recursive: true });
+  dir = mkdtempSync("temp/panel-");
+  file = join(dir, "mustash.json");
+  controller = new Controller(new Settings(file, {}, 3030), vi.fn(() => { throw Error("No network"); }));
+  origin = await listen(server = panel(controller));
+});
+afterEach(async () => {
+  server.close();
+  server.closeAllConnections();
+  await controller.stop();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function post(action: string, body: unknown, from = origin) {
+  return fetch(origin + "/api/" + action, {
+    method: "POST", headers: { Origin: from, "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+}
+
+describe("Mustash panel", () => {
+  it("serves setup and SSE without credentials, rejects cross-site commands and invalid settings", async () => {
+    await controller.boot(false, false);
+    expect(controller.status.phase).toBe("stopped");
+    const result = await fetch(origin + "/api/settings").then(r => r.json());
+    expect(result.errors.SPOTIFY_CLIENT_ID).toBeTruthy();
+    expect(result.values.SPOTIFY_REDIRECT_URI).toBe("http://127.0.0.1:3000/callback");
+    const invalid = new Settings(file, { SPOTIFY_REDIRECT_URI: "https://user:private@example.com/callback" }, 3030);
+    expect(invalid.view().errors.SPOTIFY_REDIRECT_URI).toBeTruthy();
+    expect(JSON.stringify(invalid.view())).not.toContain("private");
+    expect((await post("start", {})).status).toBe(400);
+    expect((await post("save", {}, "https://example.com")).status).toBe(403);
+    expect((await post("save", { revision: 0, values: { SAVED_RECENT_WINDOWS: "1001" } })).status).toBe(400);
+    expect((await post("save", { revision: 0, values: { PORT: "3030" } })).status).toBe(400);
+    expect((await post("save", { revision: 0, values: { NODE_OPTIONS: "x" } })).status).toBe(400);
+    const stream = await fetch(origin + "/api/events");
+    const reader = stream.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("event: snapshot");
+    const response = await post("save", { revision: 0, values: { ...env, DATABASE_URL: "postgresql://test:nopass@localhost/db" } });
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain("nopass");
+    expect(text).not.toContain(env.SPOTIFY_CLIENT_SECRET);
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("event: revision");
+    await reader.cancel();
+    expect(controller.status.phase).toBe("stopped");
+  });
+
+  it("retains explicit empty/false overrides, supports reverting a single key and rejects stale edits", () => {
+    const base = { ...env, SAVED_RECENT_WINDOWS: "50", TRACK_MONITORING_ENABLED: "true" };
+    const settings = new Settings(file, base, 3030);
+    settings.save({ revision: 0, values: { SAVED_RECENT_WINDOWS: "", TRACK_MONITORING_ENABLED: "false" } });
+    const copy = new Settings(file, { ...base, APP_LOCALE: "RU", SAVED_RECENT_WINDOWS: "200" }, 3030);
+    expect(copy.config()).toMatchObject({ savedRecentWindows: [], trackMonitoringEnabled: false, appLocale: "RU" });
+    expect(() => copy.save({ revision: 0, values: {} })).toThrow();
+    copy.save({ revision: 1, values: { SAVED_RECENT_WINDOWS: null } });
+    expect(copy.config()).toMatchObject({ savedRecentWindows: [200], trackMonitoringEnabled: false });
+    expect(() => copy.save({ revision: 2, values: { SPOTIFY_PROXY_REQUIRED: "true" } })).toThrow();
+    expect(copy.view().revision).toBe(2);
+  });
+
+  it("never tries direct access when a mandatory proxy fails", async () => {
+    const network = vi.fn<typeof fetch>().mockResolvedValue(new Response("no access", { status: 403 }));
+    const client = new SpotifyClient({ getAccessToken: async () => "mock" } as AuthManager, {
+      spotifyProxyRequired: true, spotifyProxyUrl: "http://127.0.0.1:8888", minRequestGapMs: 0, requestTimeoutMs: 1000,
+    }, console, network);
+    await expect(client.initializeTransport()).rejects.toThrow("прокси");
+    expect(network).toHaveBeenCalledOnce();
+    expect(network.mock.calls[0]?.[1]?.dispatcher).toBeTruthy();
+    await client.close();
+  });
+
+  it("applies changes without starting a second writer or letting the old queue drain into Spotify", async () => {
+    const probe = createServer();
+    const callback = await listen(probe);
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    const settings = new Settings(file, {
+      ...env, SPOTIFY_REDIRECT_URI: callback + "/callback", SAVED_RECENT_WINDOWS: "1",
+      SAVED_IN_YEAR_YEARS: "2025", SPOTIFY_MIN_REQUEST_GAP_MS: "0",
+    }, 3030);
+    let writing = false;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const network = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/token") return Response.json({ access_token: "mock", refresh_token: "refresh", expires_in: 3600 });
+      if (path === "/v1/me") return Response.json({ id: "mock-user" });
+      if (path === "/v1/me/playlists") return Response.json({ items: [{ id: "target", name: "RECENT 1 [AUTO]" }] });
+      if (path === "/v1/me/tracks") return Response.json({ items: [{ track: { id: "sample" } }], total: 1 });
+      if (path === "/v1/playlists/target/items" && init?.method === "PUT") {
+        writing = true;
+        await pending;
+        writing = false;
+        return Response.json({});
+      }
+      throw new Error("Unexpected request " + path);
+    });
+    controller = new Controller(settings, network);
+    await controller.command("start", {});
+    await vi.waitFor(() => expect(controller.status.phase).toBe("authorizing"));
+    const redirect = await fetch(callback, { redirect: "manual" });
+    const state = new URL(redirect.headers.get("location")!).searchParams.get("state");
+    await fetch(callback + "/callback?state=" + state + "&code=test");
+    try {
+      await vi.waitFor(() => expect(writing).toBe(true));
+      expect(controller.status.cycles.rare.phase).toBe("queued");
+      const save = controller.command("save", { revision: 0, values: { SAVED_RECENT_WINDOWS: "", SAVED_IN_YEAR_YEARS: "" } });
+      expect(controller.status.phase).toBe("stopping");
+      expect(network).toHaveBeenCalledTimes(5);
+      release();
+      await save;
+      await vi.waitFor(() => expect(controller.status.phase).toBe("running"));
+      expect(writing).toBe(false);
+      expect(network).toHaveBeenCalledTimes(7);
+      expect(controller.status.cycles).toEqual({});
+    } finally { release(); }
+    await controller.command("stop", {});
+    // CLI uses the same saved rules and refreshes the existing token without opening a browser.
+    const cli = new Controller(new Settings(file, {
+      ...env, SPOTIFY_REDIRECT_URI: callback + "/callback", SAVED_RECENT_WINDOWS: "1",
+    }, 0), network);
+    try {
+      await cli.boot(false, true);
+      expect(cli.status.phase).toBe("running");
+      expect(cli.status.cycles).toEqual({});
+      expect(network).toHaveBeenCalledTimes(9);
+    } finally { await cli.shutdown(); }
+  });
+
+  it("uses mock OAuth, drains the worker and keeps a 429 across restarts without making extra requests", async () => {
+    const probe = createServer();
+    const callback = await listen(probe);
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    const network = vi.fn<typeof fetch>().mockImplementation(async url => {
+      if (String(url).includes("/api/token")) {
+        return Response.json({ access_token: "mock-token", refresh_token: "refresh", expires_in: 3600 });
+      }
+      return Response.json({}, { status: 429, headers: { "Retry-After": "1800" } });
+    });
+    const settings = new Settings(file, {}, 3030);
+    settings.save({ revision: 0, values: { ...env, SPOTIFY_REDIRECT_URI: callback + "/callback",
+      SPOTIFY_PROXY_URL: "http://user:hidden@127.0.0.1:8888", SPOTIFY_PROXY_REQUIRED: "true" } });
+    controller = new Controller(settings, network);
+    await controller.command("start", {});
+    await controller.command("start", {});
+    await vi.waitFor(() => expect(controller.status.phase).toBe("authorizing"), { timeout: 5000 });
+    const redirect = await fetch(callback, { redirect: "manual" });
+    const state = new URL(redirect.headers.get("location")!).searchParams.get("state");
+    expect((await fetch(callback + "/callback?state=bad&code=x")).status).toBe(400);
+    expect(network).not.toHaveBeenCalled();
+    await fetch(callback + "/callback?state=" + state + "&code=test");
+    await vi.waitFor(() => expect(controller.status.blockedUntil).toBeGreaterThan(Date.now()));
+    expect(network).toHaveBeenCalledTimes(2);
+    expect(network.mock.calls.every(([, options]) => options?.dispatcher)).toBe(true);
+    expect(JSON.stringify(controller.journal)).not.toMatch(/hidden|mock-token|fake-credential/);
+    await controller.stop();
+    const copy = new Settings(file, {}, 3030);
+    expect(copy.enabled).toBe(true);
+    controller = new Controller(copy, network);
+    await controller.boot(false, false);
+    expect(controller.status.phase).toBe("starting");
+    expect(controller.status.blockedUntil).toBeGreaterThan(Date.now());
+    await controller.command("stop", {});
+    expect(network).toHaveBeenCalledTimes(2);
+    expect(new Settings(file, {}, 3030).enabled).toBe(false);
+  }, 15000);
+});

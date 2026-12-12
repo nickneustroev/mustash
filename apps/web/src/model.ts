@@ -1,0 +1,108 @@
+import { computed, onMounted, onUnmounted, ref, shallowRef } from "vue";
+import type { Status } from "../../auto-playlists/src/core/run";
+import type { Field, Settings } from "../../auto-playlists/src/control/settings";
+import type { Controller } from "../../auto-playlists/src/control/controller";
+
+export type { Field };
+type Config = ReturnType<Settings["view"]>;
+type Patch = Partial<Record<Field, string | null>>;
+export const saved = shallowRef<Config>();
+export const changes = ref<Patch>({});
+export const errors = ref<Config["errors"]>({});
+export const status = shallowRef<Status>();
+export const logs = shallowRef<Controller["journal"]>([]);
+export const online = ref(false);
+export const busy = ref(false);
+export const notice = ref("");
+export const stale = ref(false);
+export const now = ref(Date.now());
+export const dirty = computed(() => Object.keys(changes.value).length > 0);
+export const active = computed(() => ["starting", "running", "authorizing", "stopping"].includes(status.value?.phase ?? ""));
+export const blocked = computed(() => (status.value?.blockedUntil ?? 0) > now.value);
+export const clock = (at?: number) => at ? new Date(at).toLocaleTimeString("ru-RU") : "—";
+
+export function value(key: Field) {
+  return changes.value[key] ?? saved.value?.values[key] ?? "";
+}
+
+export function change(key: Field, input: string | null, force = false) {
+  if (!force && input === saved.value?.values[key]) delete changes.value[key];
+  else changes.value[key] = input;
+  delete errors.value[key];
+  notice.value = "";
+}
+
+export function discard() {
+  changes.value = {};
+  errors.value = { ...saved.value?.errors };
+  notice.value = "";
+}
+
+export async function reload() {
+  try {
+    const response = await fetch("/api/settings");
+    if (!response.ok) throw new Error();
+    saved.value = await response.json();
+    stale.value = false;
+    discard();
+  } catch {
+    notice.value = "Не удалось получить настройки. Проверьте соединение.";
+  }
+}
+
+export async function command(action: "save" | "start" | "stop") {
+  if (busy.value) return false;
+  busy.value = true;
+  notice.value = "";
+  try {
+    const response = await fetch("/api/" + action, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(action === "save" ? { revision: saved.value?.revision, values: changes.value } : {}),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      errors.value = data.fields ?? {};
+      notice.value = data.error || "Команда не выполнена";
+      return false;
+    }
+    status.value = data.status;
+    if (action === "save") {
+      saved.value = data.settings;
+      stale.value = false;
+      discard();
+    }
+    return true;
+  } catch {
+    notice.value = "Нет ответа от Mustash. Проверьте состояние подключения.";
+    return false;
+  } finally { busy.value = false; }
+}
+
+export function useStream() {
+  let stream: EventSource;
+  let timer: number;
+  function revision(n: number) {
+    if (saved.value?.revision === n) return;
+    if (dirty.value) stale.value = true;
+    else void reload();
+  }
+  onMounted(() => {
+    timer = window.setInterval(() => now.value = Date.now(), 1000);
+    stream = new EventSource("/api/events");
+    stream.onerror = () => online.value = false;
+    stream.addEventListener("snapshot", e => {
+      const data = JSON.parse(e.data);
+      status.value = data.status;
+      logs.value = data.journal;
+      online.value = true;
+      revision(data.revision);
+    });
+    stream.addEventListener("revision", e => revision(JSON.parse(e.data)));
+    stream.addEventListener("status", e => status.value = JSON.parse(e.data));
+    stream.addEventListener("log", e => logs.value = [...logs.value.slice(-199), JSON.parse(e.data)]);
+  });
+  onUnmounted(() => {
+    stream?.close();
+    window.clearInterval(timer);
+  });
+}

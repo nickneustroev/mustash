@@ -4,6 +4,7 @@ import http from "node:http";
 import { URL } from "node:url";
 import type { Logger, OAuthTokenStore, OAuthTokens, SpotifyAuthConfig } from "../shared/types.js";
 import { t } from "../i18n/index.js";
+import { currentRun, progress } from "../core/run.js";
 
 interface SpotifyTokenResponse {
   access_token: string;
@@ -82,18 +83,7 @@ export class AuthManager {
     authorizeUrl.searchParams.set("redirect_uri", this.cfg.spotifyRedirectUri);
     authorizeUrl.searchParams.set("scope", this.cfg.oauthScopes.join(" "));
     authorizeUrl.searchParams.set("state", state);
-    const callbackPromise = this.waitForAuthCode(state, authorizeUrl.toString());
-
-    const redirectHost = new URL(this.cfg.spotifyRedirectUri).hostname;
-    if (isLoopbackHost(redirectHost)) {
-      this.log.info(t("openingSpotifyAuthorization"));
-      openBrowser(authorizeUrl.toString());
-    } else {
-      this.log.info(
-        t("openSpotifyAuthorization", new URL("/", this.cfg.spotifyRedirectUri).toString()),
-      );
-    }
-    const { code, returnedState } = await callbackPromise;
+    const { code, returnedState } = await this.waitForAuthCode(state, authorizeUrl.toString());
     this.log.info(t("authorizationCallbackReceived"));
 
     if (returnedState !== state) {
@@ -108,15 +98,19 @@ export class AuthManager {
     authorizeUrl: string,
   ): Promise<{ code: string; returnedState: string }> {
     const redirectUrl = new URL(this.cfg.spotifyRedirectUri);
-    const port = resolveListenPort(redirectUrl);
+    const run = currentRun();
+    run?.signal.throwIfAborted();
+    const port = run?.config.callbackPort ?? resolveListenPort(redirectUrl);
     const host = redirectUrl.hostname;
-    const listenHost = "0.0.0.0";
+    const listenHost = isLoopbackHost(host) && process.env.MUSTASH_CONTAINER !== "true" ? "127.0.0.1" : "0.0.0.0";
     const callbackPath = redirectUrl.pathname;
 
     return new Promise((resolve, reject) => {
       const server = http.createServer((req, res) => {
-        const reqUrl = req.url ? new URL(req.url, this.cfg.spotifyRedirectUri) : null;
-        if (reqUrl?.pathname === "/") {
+        res.setHeader("Referrer-Policy", "no-referrer");
+        res.setHeader("Cache-Control", "no-store");
+        const reqUrl = req.url ? URL.parse(req.url, this.cfg.spotifyRedirectUri) : null;
+        if (reqUrl?.pathname === "/" && !reqUrl.search) {
           res.writeHead(302, { Location: authorizeUrl });
           res.end();
           return;
@@ -132,11 +126,16 @@ export class AuthManager {
         const returnedState = reqUrl.searchParams.get("state") ?? "";
         const err = reqUrl.searchParams.get("error");
 
+        if (returnedState !== expectedState) {
+          res.writeHead(400);
+          res.end("Invalid authorization state.");
+          return;
+        }
         if (err) {
           res.writeHead(400);
-          res.end(`Authorization failed: ${err}`);
+          res.end("Authorization declined.");
           server.close();
-          reject(new Error(`Spotify authorization failed: ${err}`));
+          reject(new Error("Spotify authorization declined."));
           return;
         }
 
@@ -149,27 +148,43 @@ export class AuthManager {
         }
 
         res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end("Authorization complete. You can close this tab.");
+        res.end("Code received. Return to Mustash to check the connection.");
         server.close();
         resolve({ code, returnedState });
       });
 
       server.on("error", (err) => reject(err));
+      const cancel = () => {
+        server.close();
+        reject(new Error("Authorization cancelled."));
+      };
+      run?.signal.addEventListener("abort", cancel, { once: true });
       server.listen(port, listenHost, () => {
+        progress({ phase: "authorizing" });
+        if (isLoopbackHost(host) && (!run || run.interactive)) {
+          this.log.info(t("openingSpotifyAuthorization"));
+          openBrowser(authorizeUrl);
+        }
         this.log.info(
           t("waitingForOAuthCallback", listenHost, port, callbackPath, host),
         );
         this.log.info(t("authorizationEntrypoint", new URL("/", this.cfg.spotifyRedirectUri).toString()));
       });
 
-      setTimeout(() => {
+      const timeout = setTimeout(() => {
         server.close();
         reject(
           new Error(
-            `Authorization timeout after 120s. Confirm redirect URI and login flow. Expected state: ${expectedState}`,
+            "Authorization timeout after 120s. Confirm redirect URI and login flow.",
           ),
         );
       }, 120000).unref();
+      const cleanup = () => {
+        clearTimeout(timeout);
+        run?.signal.removeEventListener("abort", cancel);
+      };
+      server.once("close", cleanup);
+      server.once("error", cleanup);
     });
   }
 
