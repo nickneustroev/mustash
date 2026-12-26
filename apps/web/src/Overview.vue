@@ -57,7 +57,7 @@ const rows = computed(() => cycles.map(([mode,label,key,icon]) => ({
       </dl>
     </div>
   </section>
-  <div class="grid items-start gap-5 md:grid-cols-2">
+  <div class="grid grid-cols-1 gap-5">
     <section class="panel">
       <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h2>Синхронизация</h2>

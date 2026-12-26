@@ -44,13 +44,13 @@ useStream();
 <template>
   <UApp :locale="ru">
     <div :class="page.to === '/journal' ? 'flex h-dvh flex-col lg:grid-rows-[minmax(0,1fr)]' : 'min-h-screen'"
-      class="relative mx-auto max-w-screen-xl bg-muted dark:bg-elevated/75 lg:grid lg:grid-cols-[15rem_1fr]
+      class="relative mx-auto max-w-screen-xl bg-muted dark:bg-elevated/75 lg:grid lg:grid-cols-[200px_1fr]
       after:pointer-events-none after:absolute after:inset-0 after:z-10 after:border-x after:border-accented">
       <aside class="border-default bg-accented/50 dark:bg-default lg:border-r">
-        <div class="flex flex-col gap-5 px-4 py-4 lg:sticky lg:top-0 lg:h-screen lg:gap-10 lg:py-8">
-          <div class="flex items-center gap-3 px-2">
-            <div class="grid size-10 place-items-center rounded-xl bg-primary text-inverted"><UIcon name="i-lucide-audio-lines" class="size-7" /></div>
-            <span class="text-xl font-bold tracking-tight text-highlighted">Mustash</span>
+        <div class="flex flex-col gap-5 px-4 py-4 lg:sticky lg:top-0 lg:h-screen lg:gap-10 lg:px-3 lg:py-8">
+          <div class="flex items-center gap-3 px-2 lg:gap-2 lg:px-0">
+            <div class="grid size-10 place-items-center rounded-xl bg-primary text-inverted lg:size-9"><UIcon name="i-lucide-audio-lines" class="size-7 lg:size-6" /></div>
+            <span class="text-xl font-bold tracking-tight text-highlighted lg:text-lg">Mustash</span>
             <UButton class="ml-auto" color="neutral" variant="outline" size="lg"
               :icon="dark ? 'i-lucide-sun' : 'i-lucide-moon'" :title="themeAction" :aria-label="themeAction" @click="toggleTheme" />
           </div>
