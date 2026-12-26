@@ -6,7 +6,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "npm run build:web && npm run dev:auto-playlists",
+    "dev": "node apps/web/dev.mjs",
+    "dev:web": "vite apps/web",
     "dev:auto-playlists": "tsx watch --tsconfig apps/auto-playlists/tsconfig.json apps/auto-playlists/src/core/main.ts",
     "build": "npm run build:auto-playlists && npm run build:web",
     "build:web": "vite build apps/web && vue-tsc --noEmit -p apps/web/tsconfig.json",
