@@ -37,6 +37,13 @@ watch([() => props.page, () => saved.value?.revision, online, retry], async ([pa
   }
 }, { immediate: true });
 
+const playlistTabs = [
+  { label: "Избранное", slot: "favorites" },
+  { label: "Сборные плейлисты", slot: "merged" },
+  { label: "Первые N треков", slot: "recent" },
+  { label: "Плейлист исключений", slot: "excluded" },
+];
+
 const timing = [
   ["AUTO_PLAYLISTS_FREQUENT_SYNC_INTERVAL_MS", "Недавно сохранённые", 5000, "10 минут"],
   ["AUTO_PLAYLISTS_RARE_SYNC_INTERVAL_MS", "Остальные плейлисты", 5000, "3 часа"],
@@ -77,26 +84,42 @@ const timing = [
     </template>
     <template v-else-if="page === 'playlists'">
       <PlaylistLibrary />
-      <section class="panel space-y-5">
-        <div><h2>Избранное</h2><p class="sub">Каждое число создаёт отдельную подборку. Нажмите Enter после ввода. Очистите список, чтобы выключить обновление.</p></div>
-        <div class="fields">
-          <FieldInput field="SAVED_RECENT_WINDOWS" label="Недавно сохранённые" type="tags" placeholder="Например, 50" help="От 1 до 1000 треков" />
-          <FieldInput field="SAVED_IN_YEAR_YEARS" label="По годам сохранения" type="tags" placeholder="Например, 2025" :help="'С 2006 по ' + (new Date().getUTCFullYear()+1) + ' год'" />
-        </div>
-      </section>
-      <section class="panel"><Rules merged /></section>
-      <section class="panel"><Rules /></section>
-      <section class="panel">
-        <FieldInput field="EXCLUDE_PLAYLIST_TITLE" label="Плейлист исключений" help="Треки пропускаются в недавно сохранённых и первых N треках">
-          <PlaylistPicker label="Плейлист исключений" :model-value="[value('EXCLUDE_PLAYLIST_TITLE').trim()].filter(Boolean)"
-            @update:model-value="change('EXCLUDE_PLAYLIST_TITLE', $event[0] ?? '')" />
-        </FieldInput>
-      </section>
+      <UTabs :items="playlistTabs" :unmount-on-hide="false" class="gap-4"
+        :ui="{ list: 'overflow-x-auto', trigger: 'shrink-0' }">
+        <template #favorites>
+          <section class="panel space-y-5">
+            <div class="space-y-3">
+              <p class="sub">В поле «Недавно сохранённые» укажите нужные размеры плейлистов. Нажимайте Enter после каждого числа. Для каждого размера будет создан отдельный плейлист. Максимальный размер — 1000 треков.</p>
+              <FieldInput class="w-1/2" field="SAVED_RECENT_WINDOWS" label="Недавно сохранённые" type="tags" size="xl" placeholder="Например, 50" />
+            </div>
+            <div class="space-y-3">
+              <p class="sub">В поле «По годам сохранения» укажите нужные годы. Нажимайте Enter после каждого года. Для каждого года будет создан отдельный плейлист с треками, которые вы добавили в избранное в этом году.</p>
+              <FieldInput class="w-1/2" field="SAVED_IN_YEAR_YEARS" label="По годам сохранения" type="tags" size="xl" placeholder="Например, 2025" :help="'С 2006 по ' + (new Date().getUTCFullYear()+1) + ' год'" />
+            </div>
+          </section>
+        </template>
+        <template #merged>
+          <section class="panel"><Rules merged /></section>
+        </template>
+        <template #recent>
+          <section class="panel"><Rules /></section>
+        </template>
+        <template #excluded>
+          <section class="panel space-y-3">
+            <p class="sub">Треки из указанного плейлиста будут пропускаться в плейлистах «Недавно сохранённые» и «Первые N треков».</p>
+            <FieldInput field="EXCLUDE_PLAYLIST_TITLE" hide-label label="Плейлист исключений">
+              <PlaylistPicker class="w-[300px] max-w-full" label="Плейлист исключений" :model-value="[value('EXCLUDE_PLAYLIST_TITLE').trim()].filter(Boolean)"
+                @update:model-value="change('EXCLUDE_PLAYLIST_TITLE', $event[0] ?? '')" />
+            </FieldInput>
+          </section>
+        </template>
+      </UTabs>
     </template>
     <template v-else>
       <section class="panel fields">
         <FieldInput field="TRACK_MONITORING_ENABLED" label="Отслеживание трека" type="switch" />
         <FieldInput field="APP_LOCALE" label="Язык сообщений журнала" type="locale" />
+        <FieldInput v-if="saved?.sources.NETWORK_DIAGNOSTICS" field="NETWORK_DIAGNOSTICS" label="Подробная диагностика сети" type="switch" help="Записывать также успешные запросы и проверки подключений в temp/network.jsonl. Ошибки и повторы записываются всегда." />
       </section>
       <section class="panel space-y-5">
         <div><h2>Оформление плейлистов</h2><p class="sub">Название и обложка применяются при создании плейлиста.</p></div>

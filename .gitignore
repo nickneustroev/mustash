@@ -9,6 +9,7 @@ apps/web/components.d.ts
 data/.spotify-tokens*.json
 .history-state.json
 temp/
+/backups/
 coverage/
 npm-debug.log*
 *.db

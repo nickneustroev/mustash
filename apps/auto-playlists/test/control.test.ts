@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Settings } from "../src/control/settings.js";
 import { Controller } from "../src/control/controller.js";
+import { BackupStore } from "../src/control/backup-store.js";
 import { checks } from "../src/control/availability.js";
 import { panel } from "../src/control/server.js";
+import { SyncSchedule } from "../src/runtime/sync-schedule.js";
 import { SpotifyClient } from "../src/spotify/spotify-client.js";
 import { playlistValue } from "../src/shared/playlist-ref.js";
 import { createPlaylistRecentDefinitions } from "../src/features/playlist-recent/playlist-recent-definition.js";
@@ -44,7 +46,7 @@ beforeEach(async () => {
 afterEach(async () => {
   server.close();
   server.closeAllConnections();
-  await controller.stop();
+  await controller.shutdown();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -55,6 +57,143 @@ function post(action: string, body: unknown, from = origin) {
 }
 
 describe("Mustash panel", () => {
+  it("runs just the requested group before its restored deadline and rejects duplicate starts", async () => {
+    const probe = createServer();
+    const callback = await listen(probe);
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    const settings = new Settings(file, {
+      ...env, SPOTIFY_REDIRECT_URI: callback + "/callback", SPOTIFY_MIN_REQUEST_GAP_MS: "0",
+      SAVED_RECENT_WINDOWS: "1", SAVED_IN_YEAR_YEARS: "2025",
+    }, 3030);
+    const schedule = new SyncSchedule(join(dir, "sync-schedule.json"), "me", settings.config(),
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() });
+    const at = Date.now() - 60000;
+    for (const mode of ["frequent", "rare"]) schedule.save(mode, { at, updated: 0, spotifyRequests: 2 });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const writes: string[] = [];
+    const network = vi.fn<typeof fetch>(async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/token") return Response.json({ access_token: "mock", refresh_token: "refresh", expires_in: 3600 });
+      if (path === "/v1/me") return Response.json({ id: "me" });
+      if (path === "/v1/me/playlists") return Response.json({ items: [{ id: "target", name: "RECENT 1 [AUTO]" }] });
+      if (path === "/v1/me/tracks") return Response.json({ items: [{ track: { id: "sample" } }], total: 1 });
+      if (init?.method === "PUT") {
+        writes.push(path);
+        await pending;
+        return Response.json({});
+      }
+      throw new Error("Unexpected request " + path);
+    });
+    server.close();
+    controller = new Controller(settings, network);
+    origin = await listen(server = panel(controller));
+    const sync = () => post("sync", { mode: "frequent" });
+    expect((await sync()).status).toBe(400);
+    await controller.command("start", {});
+    await vi.waitFor(() => expect(controller.status.phase).toBe("authorizing"));
+    const redirect = await fetch(callback, { redirect: "manual" });
+    const state = new URL(redirect.headers.get("location")!).searchParams.get("state");
+    await fetch(callback + "/callback?state=" + state + "&code=test");
+    try {
+      await vi.waitFor(() => expect(controller.status.cycles.rare?.lastSuccessAt).toBe(at));
+      const { cycles } = controller.status;
+      const rare = { ...cycles.rare };
+      expect(cycles.frequent.lastSuccessAt).toBe(at);
+      expect((await post("sync", { mode: "unknown" })).status).toBe(400);
+      expect((await post("sync", { mode: "merged" })).status).toBe(400);
+      const response = await sync();
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(writes).toEqual(["/v1/playlists/target/items"]));
+      expect(cycles.frequent.phase).toBe("running");
+      expect((await sync()).status).toBe(400);
+      release();
+      await vi.waitFor(() => expect(cycles.frequent.phase).toBe("done"));
+      expect(cycles.frequent.lastSuccessAt).toBeGreaterThan(at);
+      expect(cycles.frequent.nextAt).toBe(cycles.frequent.lastSuccessAt! + settings.config().autoPlaylistsFrequentSyncIntervalMs);
+      expect(cycles.rare).toEqual(rare);
+    } finally { release(); }
+  });
+
+  it("counts only this backup's API calls including retries, preserves partial results and supports cancellation", async () => {
+    const probe = createServer();
+    const callback = await listen(probe);
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    let attempts = 0;
+    let hang = false;
+    const network = vi.fn<typeof fetch>(async (url, init) => {
+      const { pathname } = new URL(String(url));
+      if (pathname === "/api/token") return Response.json({ access_token: "mock", refresh_token: "refresh", expires_in: 3600 });
+      if (pathname === "/v1/me") return Response.json({ id: "me" });
+      if (pathname === "/v1/me/playlists") return Response.json({
+        items: [{ id: "a", name: "Mix", items: { total: 1 } }, { id: "b", name: "Other" }], next: null,
+      });
+      if (pathname === "/v1/playlists/b") return new Response("denied", { status: 403 });
+      if (pathname === "/v1/me/tracks" && new URL(String(url)).searchParams.get("limit") === "1") {
+        return Response.json({ total: 1234, items: [] });
+      }
+      if (pathname === "/v1/playlists/a") return Response.json({ name: "Mix", description: "Test" });
+      if (pathname === "/v1/me/tracks" && hang) return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+      });
+      if (pathname === "/v1/me/tracks" && !attempts++) return new Response(null, { status: 401 });
+      return Response.json({ items: [{ track: { id: "x", name: "Song" } }], total: 1, next: null });
+    });
+    const settings = new Settings(file, {
+      ...env, SPOTIFY_REDIRECT_URI: callback + "/callback", SPOTIFY_MIN_REQUEST_GAP_MS: "0",
+      SPOTIFY_PROXY_URL: "http://127.0.0.1:8888", SPOTIFY_PROXY_REQUIRED: "true",
+    }, 3030);
+    server.close();
+    controller = new Controller(settings, network, checks, new BackupStore(join(dir, "backups")));
+    origin = await listen(server = panel(controller));
+    const request = post("playlists", { refresh: true, includeLiked: true });
+    await vi.waitFor(() => expect(controller.status.phase).toBe("authorizing"));
+    const redirect = await fetch(callback, { redirect: "manual" });
+    const state = new URL(redirect.headers.get("location")!).searchParams.get("state");
+    await fetch(callback + "/callback?state=" + state + "&code=test");
+    const sources = (await (await request).json()).items;
+    expect(sources[0]).toMatchObject({ id: "liked", name: "Избранное", total: 1234 });
+    expect(sources[1].total).toBe(1);
+    expect(await controller.playlists(false)).toEqual(sources.slice(1));
+    expect((await post("backups/start", { ids: ["unknown"] })).status).toBe(400);
+    expect((await post("backups/start", { ids: ["liked"] }, "https://example.com")).status).toBe(403);
+    expect((await post("backups/start", { ids: ["b", "liked", "a"] })).status).toBe(200);
+    await vi.waitFor(() => expect(controller.backupProgress).toBeNull());
+    expect(controller.status.phase).toBe("stopped");
+    const history = async () => (await (await fetch(origin + "/api/backups")).json()).history;
+    const [entry] = await history();
+    // Profile validation, forbidden playlist, two attempts for liked, metadata and tracks for Mix.
+    expect(entry).toMatchObject({ status: "partial", spotifyRequests: 6, playlistCount: 3, trackCount: 2, noteCount: 2 });
+    const path = origin + "/api/backups/" + entry.id;
+    const backup = await (await fetch(path)).json();
+    expect(backup.playlists.map((p: { id: string }) => p.id)).toEqual(["b", "liked", "a"]);
+    expect(backup.playlists[0].error).toBeTruthy();
+    expect(backup.spotifyRequests).toBe(6);
+    const download = await fetch(path + "/download");
+    expect(download.headers.get("content-disposition")).toContain("attachment");
+    expect(await download.text()).toBe(JSON.stringify(backup, null, 2) + "\n");
+    expect(await (await fetch(path + "/notes")).json()).toHaveLength(2);
+    expect((await post("backups/delete", { id: entry.id })).ok).toBe(true);
+    expect(await history()).toEqual([]);
+    await controller.command("start", {});
+    await vi.waitFor(() => expect(controller.status.phase).toBe("running"));
+    // The catalog uses the same queue but belongs to a different operation.
+    controller.startBackup(["liked"]);
+    await controller.playlists(true);
+    await vi.waitFor(() => expect(controller.backupProgress).toBeNull());
+    expect((await history())[0]).toMatchObject({ status: "complete", spotifyRequests: 1, trackCount: 1, noteCount: 1 });
+    hang = true;
+    await post("backups/start", { ids: ["liked"] });
+    await vi.waitFor(() => expect(controller.backupProgress?.spotifyRequests).toBe(1));
+    expect((await post("backups/start", { ids: ["liked"] })).status).toBe(400);
+    await post("backups/cancel", {});
+    await vi.waitFor(() => expect(controller.backupProgress).toBeNull());
+    expect((await history())[0]).toMatchObject({ status: "cancelled", spotifyRequests: 1 });
+    expect(controller.status.phase).toBe("running");
+    expect(network.mock.calls.every(([, options]) => options?.dispatcher)).toBe(true);
+  });
+
   it("probes only the proxy tunnel and database during a saved limit without delaying setup or contacting Spotify", async () => {
     const proxy = createServer();
     const address = await listen(proxy);
@@ -91,6 +230,26 @@ describe("Mustash panel", () => {
     } finally { proxy.close(); }
   });
 
+  it("recovers a failed proxy badge without a Spotify request or an active worker", async () => {
+    const settings = new Settings(file, {
+      SPOTIFY_PROXY_URL: "http://127.0.0.1:8888", SPOTIFY_PROXY_REQUIRED: "true",
+    }, 3030);
+    const network = vi.fn<typeof fetch>();
+    const proxy = vi.fn(async () => {}).mockRejectedValueOnce(Error("offline"));
+    controller = new Controller(settings, network, { ...checks, proxy });
+    vi.useFakeTimers();
+    try {
+      await controller.boot(true, false);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(controller.status.connections.proxy).toBe("unavailable");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(controller.status.connections.proxy).toBe("available");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(proxy).toHaveBeenCalledTimes(2);
+      expect(network).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each([true, false])("respects the required proxy flag during a failed startup probe (%s)", async required => {
     const settings = new Settings(file, {
       SPOTIFY_PROXY_URL: "http://127.0.0.1:8888", SPOTIFY_PROXY_REQUIRED: String(required),
@@ -101,7 +260,7 @@ describe("Mustash panel", () => {
     controller = new Controller(settings, network, { ...checks, proxy: failure, database: failure });
     await controller.boot(true, false);
     await vi.waitFor(() => expect(controller.status.connections).toEqual({
-      proxyRequired: required, proxy: "unavailable", database: "unavailable", spotify: required ? "unavailable" : "reachable",
+      proxyRequired: required, proxy: "unavailable", database: "unavailable", spotify: required ? "unknown" : "reachable",
     }));
     expect(network).toHaveBeenCalledTimes(required ? 0 : 1);
     expect(network.mock.calls[0]?.[1]?.dispatcher).toBeUndefined();
@@ -109,19 +268,31 @@ describe("Mustash panel", () => {
     expect(controller.status.phase).toBe("stopped");
   });
 
-  it("uses the direct route after a broken optional tunnel but keeps an API outage separate", async () => {
+  it("uses the direct route after an optional request fails without invalidating a successful CONNECT", async () => {
     const settings = new Settings(file, { SPOTIFY_PROXY_URL: "http://127.0.0.1:8888" }, 3030);
     const network = vi.fn<typeof fetch>().mockRejectedValueOnce(Error("Tunnel closed"))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(new Response(null, { status: 503 }));
     controller = new Controller(settings, network, { ...checks, proxy: async () => {} });
     await controller.boot(true, false);
-    await vi.waitFor(() => expect(controller.status.connections).toMatchObject({ proxy: "unavailable", spotify: "reachable" }));
+    await vi.waitFor(() => expect(controller.status.connections).toMatchObject({ proxy: "available", spotify: "reachable" }));
     expect(network.mock.calls[0]?.[1]?.dispatcher).toBeTruthy();
     expect(network.mock.calls[1]?.[1]?.dispatcher).toBeUndefined();
     await controller.command("save", { revision: 0, values: { SPOTIFY_PROXY_URL: "http://127.0.0.1:8999" } });
     await vi.waitFor(() => expect(controller.status.connections).toMatchObject({ proxy: "available", spotify: "unavailable" }));
     expect(network).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps a verified mandatory tunnel separate from an API timeout", async () => {
+    const settings = new Settings(file, {
+      SPOTIFY_PROXY_URL: "http://127.0.0.1:8888", SPOTIFY_PROXY_REQUIRED: "true",
+    }, 3030);
+    const network = vi.fn<typeof fetch>().mockRejectedValue(new DOMException("timeout", "TimeoutError"));
+    controller = new Controller(settings, network, { ...checks, proxy: async () => {} });
+    await controller.boot(true, false);
+    await vi.waitFor(() => expect(controller.status.connections).toMatchObject({ proxy: "available", spotify: "no-response" }));
+    expect(network).toHaveBeenCalledOnce();
+    expect(network.mock.calls[0]?.[1]?.dispatcher).toBeTruthy();
   });
 
   it("reports a 429 from the startup API check without marking the working proxy as failed", async () => {
@@ -418,6 +589,11 @@ describe("Mustash panel", () => {
       expect(writing).toBe(false);
       expect(network).toHaveBeenCalledTimes(7);
       expect(controller.status.cycles).toEqual({});
+      const currentStatus = controller.status;
+      await controller.command("save", { revision: 1, values: { NETWORK_DIAGNOSTICS: "true" } });
+      expect(controller.settings.detailedDiagnostics).toBe(true);
+      expect(controller.status).toBe(currentStatus);
+      expect(network).toHaveBeenCalledTimes(7);
     } finally { release(); }
     await controller.command("stop", {});
     // CLI uses the same saved rules and refreshes the existing token without opening a browser.

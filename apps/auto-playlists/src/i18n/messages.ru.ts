@@ -52,9 +52,11 @@ export const messages = {
   playlistUpdated: (name: string) => `Плейлист "${name}" был обновлен.`,
   playlistDoesNotRequireUpdate: (name: string) => `Плейлист "${name}" не требует обновления.`,
   syncCycleCompleted: (label: string, updated: number, total: number, requests: number) =>
-    `Обновлены плейлисты ${label} (обновлено=${updated}/${total}, запросов к Spotify: ${requests}).`,
+    `Обновлены плейлисты ${label} (обновлено=${updated}/${total}). Запросы к Spotify API: ${requests}.`,
   syncRateLimited: (retryAfter: number, nextAttempt: string) =>
     `Синхронизация ограничена по частоте. Повтор через ${retryAfter}с. Следующая попытка после ${nextAttempt}.`,
+  scheduleReadFailed: () => "Не удалось прочитать расписание. Проверки начнутся сразу.",
+  scheduleWriteFailed: () => "Не удалось сохранить расписание. При перезапуске проверка может повториться.",
   syncFailed: (mode: string, message: string) => `Синхронизация не удалась (${mode}): ${message}`,
   playlistCreated: (name: string) => `Создан "${name}".`,
   coverUploaded: (name: string) => `Обложка загружена для "${name}".`,

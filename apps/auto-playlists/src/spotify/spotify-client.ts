@@ -1,6 +1,11 @@
+import { randomUUID } from "node:crypto";
 import type { PlaylistOption } from "../shared/playlist-ref.js";
+import { PlaylistSearch } from "./playlist-search.js";
+import { readBackupPlaylist } from "./backup-reader.js";
+import type { BackupPlaylist } from "../shared/backup.js";
+import { withSpotifyAttempts } from "../core/network-diagnostics.js";
 import { ProxyAgent } from "undici";
-import { connectionProgress, currentRun, progress } from "../core/run.js";
+import { connectionProgress, currentRun, cycleRequests, progress } from "../core/run.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
   Logger,
@@ -10,7 +15,8 @@ import type {
   SavedTrackItem,
   SpotifyClientConfig,
 } from "../shared/types.js";
-import { recordRateLimit, SpotifyRateLimitError } from "./errors.js";
+import { recordRateLimit, SpotifyAccessError, SpotifyRateLimitError } from "./errors.js";
+import { recoverSpotify, UnconfirmedWrite } from "./recovery.js";
 import type { AuthManager } from "./auth-manager.js";
 import { t } from "../i18n/index.js";
 
@@ -37,6 +43,9 @@ interface SpotifyCurrentUserResponse {
 }
 
 interface SpotifyPlaylist {
+  tracks?: { total?: number };
+  items?: { total?: number };
+  description?: string | null;
   owner?: { display_name?: string | null; id?: string };
   id: string;
   name: string;
@@ -45,6 +54,8 @@ interface SpotifyPlaylist {
 interface SpotifyPlaylistsPage {
   items: SpotifyPlaylist[];
   next: string | null;
+  total?: number;
+  offset?: number;
 }
 
 interface SpotifyPlaylistItemsPage {
@@ -82,19 +93,13 @@ export class SpotifyClient {
   private readonly cfg: SpotifyClientConfig;
   private readonly log: Logger;
   private readonly fetchImpl: typeof fetch;
-  private readonly proxyDispatcher: ProxyAgent | null;
+  private proxyDispatcher: ProxyAgent | null;
   private transportMode: TransportMode;
   private rateLimitedUntilEpochMs = 0;
   private lastRequestStartedAtEpochMs = 0;
   private requestQueue: Promise<void> = Promise.resolve();
   private currentUserId: string | null = null;
-  private completedRequestCount = 0;
-
-  public consumeCompletedRequestCount(): number {
-    const count = this.completedRequestCount;
-    this.completedRequestCount = 0;
-    return count;
-  }
+  private readonly successfulSearches = new Map<string, PlaylistSearch>();
 
   constructor(auth: AuthManager, cfg: SpotifyClientConfig, log: Logger, fetchImpl: typeof fetch = fetch) {
     this.auth = auth;
@@ -125,7 +130,6 @@ export class SpotifyClient {
         throw new Error("Нет доступа к Spotify через обязательный прокси. Прямое подключение отключено.");
       }
       this.transportMode = "direct";
-      connectionProgress({ proxy: "unavailable" });
       this.log.warn(t("spotifyProxyConfiguredButFailedUsingDirect", proxyValidation.message));
     }
 
@@ -162,11 +166,15 @@ export class SpotifyClient {
     return payload.id;
   }
 
-  private async *libraryPages(retries = SpotifyClient.RATE_LIMIT_RETRY_ATTEMPTS) {
+  private async *libraryPages(retries = SpotifyClient.RATE_LIMIT_RETRY_ATTEMPTS, search?: PlaylistSearch) {
     let nextUrl: string | null = "https://api.spotify.com/v1/me/playlists?limit=50";
+    const seen = new Set<string>();
     while (nextUrl) {
+      if (seen.has(nextUrl)) throw new Error("Spotify повторил ссылку на страницу плейлистов.");
+      seen.add(nextUrl);
       const response = await this.requestWithAuth(nextUrl, { method: "GET" }, true, retries);
       const payload = (await response.json()) as SpotifyPlaylistsPage;
+      search?.add(payload);
       yield payload.items.filter(Boolean);
       nextUrl = payload.next;
     }
@@ -175,13 +183,19 @@ export class SpotifyClient {
   public async listPlaylists(): Promise<PlaylistOption[]> {
     const items = new Map<string, PlaylistOption>();
     for await (const page of this.libraryPages(0)) {
-      for (const { id, name, owner } of page) {
+      for (const { id, name, owner, tracks, items: contents } of page) {
         if (id && typeof name === "string") {
-          items.set(id, { id, name, owner: owner?.display_name || owner?.id || "" });
+          const total = contents?.total ?? tracks?.total;
+          items.set(id, { id, name, owner: owner?.display_name || owner?.id || "",
+            ...(typeof total === "number" && Number.isSafeInteger(total) && total >= 0 && { total }) });
         }
       }
     }
     return [...items.values()];
+  }
+
+  public backupPlaylist(playlist: BackupPlaylist, changed: () => void) {
+    return readBackupPlaylist(playlist, url => this.requestWithAuth(url, { method: "GET" }, true), changed);
   }
 
   public async hasPlaylistInLibrary(playlistId: string): Promise<boolean> {
@@ -191,10 +205,36 @@ export class SpotifyClient {
     return false;
   }
 
-  public async findPlaylistByName(name: string): Promise<SpotifyPlaylist | null> {
-    for await (const page of this.libraryPages()) {
-      const found = page.find(item => item.name === name);
-      if (found) return found;
+  public async findPlaylistByName(name: string, expected = true): Promise<SpotifyPlaylist | null> {
+    // A missing output playlist is normal before its first creation.
+    if (!expected) {
+      for await (const page of this.libraryPages()) {
+        const found = page.find(item => item.name === name);
+        if (found) return found;
+      }
+      return null;
+    }
+    const previous = this.successfulSearches.get(name);
+    const searchId = randomUUID();
+    let first: PlaylistSearch | undefined;
+    for (const attempt of [1, 2]) {
+      const scan = new PlaylistSearch();
+      let found: SpotifyPlaylist | undefined;
+      try {
+        for await (const page of this.libraryPages(attempt === 1 ? undefined : 0, scan)) {
+          found = page.find(item => item.name === name);
+          if (found) break;
+        }
+      } catch (error) {
+        scan.report(searchId, name, previous, first, "interrupted");
+        throw error;
+      }
+      if (!found || first) scan.report(searchId, name, previous, first, found ? "found" : "missing");
+      if (found) {
+        this.successfulSearches.set(name, scan);
+        return found;
+      }
+      first = scan;
     }
     return null;
   }
@@ -372,6 +412,12 @@ export class SpotifyClient {
     return uris;
   }
 
+  public async savedTrackCount(): Promise<number | undefined> {
+    const response = await this.requestWithAuth("https://api.spotify.com/v1/me/tracks?limit=1", { method: "GET" }, true, 0);
+    const { total } = await response.json() as SpotifySavedTracksPage;
+    return typeof total === "number" && Number.isSafeInteger(total) && total >= 0 ? total : undefined;
+  }
+
   public async getSavedTracksPage(limit: number, offset: number): Promise<{ tracks: SavedTrackItem[]; total: number }> {
     const url = `https://api.spotify.com/v1/me/tracks?limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`;
     const response = await this.requestWithAuth(url, { method: "GET" }, true);
@@ -413,9 +459,9 @@ export class SpotifyClient {
     allowRetryOnUnauthorized: boolean,
     rateLimitRetryAttempts = SpotifyClient.RATE_LIMIT_RETRY_ATTEMPTS,
   ): Promise<Response> {
-    return this.runInRequestQueue(() =>
+    return this.runInRequestQueue(() => withSpotifyAttempts(() =>
       this.requestWithAuthInternal(url, init, allowRetryOnUnauthorized, rateLimitRetryAttempts),
-    );
+    ));
   }
 
   private async requestWithAuthInternal(
@@ -437,9 +483,19 @@ export class SpotifyClient {
     const transport = modeOverride ?? this.transportMode;
     let response: Response;
     try {
-      response = await this.fetchWithTransportWithRetry(url, init, headers, transport);
+      const request = () => this.fetchWithTransportWithRetry(url, init, headers, transport);
+      const optionalProxyTest = modeOverride === "proxy" && !this.cfg.spotifyProxyRequired;
+      const probe = init.method === "GET" ? request : async () => {
+        const result = await this.fetchWithTransportWithRetry(
+          "https://api.spotify.com/v1/me", { method: "GET" }, headers, transport,
+        );
+        if (transport === "proxy") connectionProgress({ proxy: "available" });
+        return result;
+      };
+      response = optionalProxyTest ? await request() : await recoverSpotify(request, this.log, probe);
     } catch (error) {
-      connectionProgress({ spotify: "unavailable", ...(transport === "proxy" && { proxy: "unavailable" }) });
+      if (error instanceof UnconfirmedWrite || currentRun()?.signal.aborted) throw error;
+      connectionProgress({ spotify: "no-response" });
       throw new Error(buildSpotifyTransportErrorMessage(requestDescription, error, this.cfg.requestTimeoutMs));
     }
     connectionProgress({
@@ -482,7 +538,7 @@ export class SpotifyClient {
     if (!response.ok) {
       const payload = await response.text();
 
-      if (this.shouldRetryWithProxy(response.status, payload)) {
+      if (transport === "direct" && this.shouldRetryWithProxy(response.status, payload)) {
         this.transportMode = "proxy";
         progress({ transport: "proxy" });
         this.log.warn(t("spotifyGeoBlockProxy"));
@@ -499,7 +555,9 @@ export class SpotifyClient {
         this.log.warn(t("spotifyGeoBlockNoProxy"));
       }
 
-      throw new Error(buildSpotifyApiErrorMessage(requestDescription, response.status, payload));
+      const message = buildSpotifyApiErrorMessage(requestDescription, response.status, payload);
+      if (response.status === 403 || response.status === 401) throw new SpotifyAccessError(message);
+      throw new Error(message);
     }
 
     return response;
@@ -512,12 +570,29 @@ export class SpotifyClient {
       release = resolve;
     });
 
-    await previous.catch(() => undefined);
+    const run = currentRun();
+    if (run?.backup) {
+      // Cancellation must not release the next queued request ahead of its predecessor.
+      const { signal } = run;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const cancel = () => reject(signal.reason);
+          if (signal.aborted) return cancel();
+          signal.addEventListener("abort", cancel, { once: true });
+          void previous.then(() => {
+            signal.removeEventListener("abort", cancel);
+            resolve();
+          });
+        });
+      } catch (error) {
+        void previous.then(release);
+        throw error;
+      }
+    } else await previous;
 
     try {
       return await operation();
     } finally {
-      this.completedRequestCount += 1;
       release();
     }
   }
@@ -528,16 +603,23 @@ export class SpotifyClient {
     headers: Headers,
     mode: TransportMode,
   ): Promise<Response> {
+    const run = currentRun();
+    const timeout = AbortSignal.timeout(this.cfg.requestTimeoutMs);
+    if (run?.backup) run.signal.throwIfAborted();
     const requestInit: RequestInit = {
       ...init,
       headers,
-      signal: AbortSignal.timeout(this.cfg.requestTimeoutMs),
+      signal: run?.backup ? AbortSignal.any([timeout, run.signal]) : timeout,
     };
 
     if (mode === "proxy" && this.proxyDispatcher) {
       (requestInit as { dispatcher?: unknown }).dispatcher = this.proxyDispatcher;
     }
 
+    this.lastRequestStartedAtEpochMs = Date.now();
+    const counter = cycleRequests.getStore();
+    if (run?.backup) run.backup.spotifyRequests++;
+    else if (counter) counter.count++;
     return this.fetchImpl(url, requestInit);
   }
 
@@ -553,6 +635,14 @@ export class SpotifyClient {
         return await this.fetchWithTransport(url, init, headers, mode);
       } catch (error) {
         lastError = error;
+        if (mode === "proxy" && this.proxyDispatcher && !currentRun()?.signal.aborted) {
+          // A fresh tunnel for the retry, even if the previous pool still has idle sockets.
+          const previous = this.proxyDispatcher;
+          this.proxyDispatcher = new ProxyAgent(this.cfg.spotifyProxyUrl);
+          void previous.close().catch(() => undefined);
+          currentRun()?.checkProxy?.();
+        }
+        if (currentRun() || init.method !== "GET") throw error;
         if (attempt < SpotifyClient.TRANSPORT_RETRY_ATTEMPTS) {
           this.log.warn(
             t("spotifyTransportRetry", describeRequest(init.method, url), attempt + 1, (error as Error).message),
@@ -578,13 +668,13 @@ export class SpotifyClient {
 
   private async validateConnection(mode: TransportMode): Promise<{ ok: true } | { ok: false; message: string }> {
     try {
-      const response = await this.requestWithAuthInternal(
+      const response = await withSpotifyAttempts(() => this.requestWithAuthInternal(
         "https://api.spotify.com/v1/me",
         { method: "GET" },
         true,
         currentRun()?.status.catalogOnly ? 0 : SpotifyClient.RATE_LIMIT_RETRY_ATTEMPTS,
         mode,
-      );
+      ));
       const payload = (await response.json()) as Partial<SpotifyCurrentUserResponse>;
       if (!payload.id) {
         return {
@@ -593,6 +683,8 @@ export class SpotifyClient {
         };
       }
 
+      const run = currentRun();
+      if (run) run.spotifyUserId = payload.id;
       return { ok: true };
     } catch (error) {
       if (error instanceof SpotifyRateLimitError || currentRun()?.signal.aborted) throw error;

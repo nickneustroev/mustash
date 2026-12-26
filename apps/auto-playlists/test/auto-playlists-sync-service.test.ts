@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AutoPlaylistsSyncService,
@@ -10,6 +12,9 @@ import type { Logger, SavedTrackItem } from "../src/shared/types.js";
 import type { SpotifyClient } from "../src/spotify/spotify-client.js";
 import { SpotifyRateLimitError } from "../src/shared/errors.js";
 import { initLocale } from "../src/i18n/index.js";
+import { parseConfig } from "../src/core/config.js";
+import { cycleRequests, runs, type Run } from "../src/core/run.js";
+import { SyncSchedule } from "../src/runtime/sync-schedule.js";
 
 const log: Logger = {
   info: vi.fn(),
@@ -47,6 +52,139 @@ describe("AutoPlaylistsSyncService", () => {
   beforeEach(() => {
     initLocale("EN");
     vi.clearAllMocks();
+  });
+
+  it("reports playlist names, the last success and the next eligible timer tick after a failure", async () => {
+    const run = {
+      status: { cycles: {}, blockedUntil: 0 },
+      signal: new AbortController().signal,
+      changed: vi.fn(),
+    } as unknown as Run;
+    const getSavedTracks = vi.fn()
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new SpotifyRateLimitError(25))
+      .mockResolvedValue([]);
+    const service = new AutoPlaylistsSyncService(
+      {
+        findPlaylistByName: async (name: string) => ({ id: name }),
+        replacePlaylistItems: vi.fn(),
+      } as unknown as SpotifyClient,
+      { getSavedTracks } as unknown as SavedTracksSource,
+      archiveRepository, appStateRepository, log,
+      {
+        definitions: ["Alpha", "Beta"].map(playlistName => ({
+          key: playlistName, playlistName, playlistDescription: "",
+          resolveTrackUris: () => ["spotify:track:a"],
+        })),
+        syncIntervalMs: 10000,
+        initialDelayMs: 2000,
+        playlistPrivate: true,
+        syncModeName: "merged",
+      },
+    );
+    vi.useFakeTimers();
+    const start = Date.now();
+    try {
+      await runs.run(run, async () => {
+        service.start();
+        const { cycles } = run.status;
+        expect(cycles.merged).toMatchObject({
+          playlistNames: ["Alpha", "Beta"], phase: "queued", nextAt: start + 2000,
+        });
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(cycles.merged).toMatchObject({
+          phase: "done", updated: 2, total: 2, lastSuccessAt: start + 2000, nextAt: start + 10000,
+        });
+        await vi.advanceTimersByTimeAsync(8000);
+        expect(cycles.merged).toMatchObject({
+          phase: "error", at: start + 10000, lastSuccessAt: start + 2000, nextAt: start + 40000,
+        });
+        await vi.advanceTimersByTimeAsync(30000);
+        expect(getSavedTracks).toHaveBeenCalledTimes(3);
+        expect(cycles.merged).toMatchObject({
+          phase: "done", updated: 0, lastSuccessAt: start + 40000, nextAt: start + 50000,
+        });
+      });
+    } finally {
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("restores a successful check from disk and waits only for the remaining interval", async () => {
+    mkdirSync("temp", { recursive: true });
+    const directory = mkdtempSync(join("temp", "sync-restart-"));
+    const file = join(directory, "sync-schedule.json");
+    const config = parseConfig({ SPOTIFY_CLIENT_ID: "client", SPOTIFY_CLIENT_SECRET: "secret" });
+    const getSavedTracks = vi.fn().mockResolvedValue([]);
+    const spotify = {
+      findPlaylistByName: async () => ({ id: "p1" }),
+      replacePlaylistItems: async () => { cycleRequests.getStore()!.count += 2; },
+    } as unknown as SpotifyClient;
+
+    async function launch(interval: number, elapsed = 0, size = 10, account = "user") {
+      const cfg = { ...config, autoPlaylistsFrequentSyncIntervalMs: interval, savedRecentWindows: [size] };
+      const run = {
+        config: cfg,
+        schedule: new SyncSchedule(file, account, cfg, log),
+        status: { cycles: {}, blockedUntil: 0 },
+        signal: new AbortController().signal,
+        changed: vi.fn(),
+      } as unknown as Run;
+      const service = new AutoPlaylistsSyncService(
+        spotify, { getSavedTracks } as unknown as SavedTracksSource,
+        archiveRepository, appStateRepository, log,
+        {
+          definitions: [{
+            key: "recent", playlistName: "Recent", playlistDescription: "",
+            resolveTrackUris: () => ["spotify:track:a"],
+          }],
+          syncIntervalMs: interval, playlistPrivate: true, syncModeName: "frequent",
+        },
+      );
+      return runs.run(run, async () => {
+        try {
+          service.start();
+          await vi.advanceTimersByTimeAsync(elapsed);
+          return run.status.cycles.frequent;
+        } finally {
+          await service.stop();
+        }
+      });
+    }
+
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      await launch(10000);
+      await vi.advanceTimersByTimeAsync(4000);
+      vi.clearAllMocks();
+      expect(await launch(15000, 10999)).toMatchObject({
+        phase: "done", updated: 1, spotifyRequests: 2, lastSuccessAt: start, nextAt: start + 15000,
+      });
+      expect(getSavedTracks).not.toHaveBeenCalled();
+      expect(appStateRepository.getValue).not.toHaveBeenCalled();
+      expect(appStateRepository.setValue).not.toHaveBeenCalled();
+      expect(await launch(15000, 1)).toMatchObject({
+        phase: "done", lastSuccessAt: start + 15000, nextAt: start + 30000,
+      });
+      expect(getSavedTracks).toHaveBeenCalledTimes(1);
+
+      await launch(15000, 0, 20);
+      await launch(15000, 0, 20, "another-user");
+      expect(getSavedTracks).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(6000);
+      getSavedTracks.mockRejectedValueOnce(new Error("offline"));
+      expect(await launch(5000, 0, 20, "another-user")).toMatchObject({ phase: "error" });
+      expect(await launch(15000, 0, 20, "another-user")).toMatchObject({ phase: "done" });
+      expect(getSavedTracks).toHaveBeenCalledTimes(5);
+      writeFileSync(file, "{");
+      await launch(15000, 0, 20, "another-user");
+      expect(getSavedTracks).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("skips replace calls when playlist content did not change", async () => {
@@ -534,7 +672,7 @@ describe("AutoPlaylistsSyncService", () => {
     expect(
       (spotifyClient as { getPlaylist: ReturnType<typeof vi.fn> }).getPlaylist,
     ).toHaveBeenCalledWith("missing-playlist-id");
-    expect(findPlaylistByName).toHaveBeenCalledWith("SAVED RECENT 2 [AUTO]");
+    expect(findPlaylistByName).toHaveBeenCalledWith("SAVED RECENT 2 [AUTO]", false);
     expect(replacePlaylistItems).toHaveBeenCalledTimes(1);
     expect(replacePlaylistItems).toHaveBeenNthCalledWith(1, "recovered-playlist-id", ["spotify:track:a"]);
     expect(log.info).toHaveBeenCalledWith('Playlist "SAVED RECENT 2 [AUTO]" was updated.');
@@ -657,7 +795,7 @@ describe("AutoPlaylistsSyncService", () => {
     (service as unknown as { stopped: boolean }).stopped = false;
     await service.syncNow();
 
-    expect(findPlaylistByName).toHaveBeenCalledWith("SAVED RECENT 2 [AUTO]");
+    expect(findPlaylistByName).toHaveBeenCalledWith("SAVED RECENT 2 [AUTO]", false);
     expect(createPlaylist).toHaveBeenCalledWith(
       "SAVED RECENT 2 [AUTO]",
       "Auto-maintained recent saved tracks (2).",
@@ -1006,7 +1144,7 @@ describe("AutoPlaylistsSyncService", () => {
       );
       expect(log.info).toHaveBeenCalledWith("Начато обновление плейлистов недавно сохранённого.");
       expect(log.info).toHaveBeenCalledWith(
-        "Обновлены плейлисты недавно сохранённого (обновлено=1/1, запросов к Spotify: 0).",
+        "Обновлены плейлисты недавно сохранённого (обновлено=1/1). Запросы к Spotify API: 0.",
       );
     });
     service.stop();

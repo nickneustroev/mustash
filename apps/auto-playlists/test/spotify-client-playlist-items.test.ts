@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { cycleRequests } from "../src/core/run.js";
 import type { Logger, SpotifyClientConfig } from "../src/shared/types.js";
 import { SpotifyClient } from "../src/spotify/spotify-client.js";
 import type { AuthManager } from "../src/spotify/auth-manager.js";
@@ -82,7 +83,7 @@ describe("SpotifyClient.getPlaylistItems", () => {
 });
 
 describe("SpotifyClient request counter", () => {
-  it("counts completed requests and resets on consume", async () => {
+  it("keeps request totals separate for each sync cycle", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("playlists")) {
@@ -99,14 +100,16 @@ describe("SpotifyClient request counter", () => {
 
     const client = createClient(fetchImpl);
 
-    await client.getCurrentUserId();
-    await client.getPlaylistItems("p1", 1);
-    await client.getPlaylistItems("p1", 1);
-    expect(client.consumeCompletedRequestCount()).toBe(3);
-
-    await client.getPlaylistItems("p2", 1);
-    expect(client.consumeCompletedRequestCount()).toBe(1);
-    expect(client.consumeCompletedRequestCount()).toBe(0);
+    const first = { count: 0 };
+    const second = { count: 0 };
+    await cycleRequests.run(first, async () => {
+      await client.getCurrentUserId();
+      await client.getPlaylistItems("p1", 1);
+      await client.getPlaylistItems("p1", 1);
+    });
+    await cycleRequests.run(second, () => client.getPlaylistItems("p2", 1));
+    expect(first.count).toBe(3);
+    expect(second.count).toBe(1);
   });
 });
 

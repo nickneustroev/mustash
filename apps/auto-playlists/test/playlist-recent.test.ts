@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRecentFromPlaylists } from "../src/core/config.js";
+import { createPlaylistResolveContext } from "../src/features/playlist-definitions/playlist-resolve-context.js";
 import {
   buildPlaylistRecentName,
   createPlaylistRecentDefinitions,
@@ -40,6 +41,14 @@ describe("parseRecentFromPlaylists", () => {
     expect(parseRecentFromPlaylists("Hard Rock:100,50;Gym:30")).toEqual([
       { sourceName: "Hard Rock", windows: [50, 100] },
       { sourceName: "Gym", windows: [30] },
+    ]);
+  });
+
+  it("accepts an optional additional playlist per source, including an empty trailing field", () => {
+    expect(parseRecentFromPlaylists("Rock:100,50: Comebacks ;Gym:30:;Jazz:20")).toEqual([
+      { sourceName: "Rock", windows: [50, 100], additionalPlaylistName: "Comebacks" },
+      { sourceName: "Gym", windows: [30] },
+      { sourceName: "Jazz", windows: [20] },
     ]);
   });
 
@@ -234,6 +243,41 @@ describe("createPlaylistRecentDefinitions", () => {
       "spotify:track:second",
       "spotify:track:third",
     ]);
+  });
+
+  it("appends additional tracks after each window, deduplicating and excluding across both playlists", async () => {
+    const tracks: Record<string, string[]> = {
+      Rock: ["a", "skip", "b", "c"],
+      Comebacks: ["a", "d", "skip", "b", "d", "e"],
+      Excluded: ["skip"],
+    };
+    const spotifyClient = {
+      findPlaylistByName: async (name: string) => ({ id: name, name }),
+      getPlaylistItems: vi.fn(async (id: string) => tracks[id].map(track => buildItem("spotify:track:" + track, null))),
+    } as unknown as SpotifyClient;
+    const definitions = createPlaylistRecentDefinitions({
+      configs: parseRecentFromPlaylists("Rock:1,2:Comebacks"),
+      playlistPrefix: "", playlistSuffix: "[AUTO]", coverColor: "14532D", excludePlaylistName: "Excluded", logger: log,
+    });
+    const context = createPlaylistResolveContext(spotifyClient, log);
+    const results = await Promise.all(definitions.map(definition => definition.resolveTrackUrisAsync?.(spotifyClient, [], context)));
+    expect(results).toEqual([
+      ["spotify:track:a", "spotify:track:d", "spotify:track:b", "spotify:track:e"],
+      ["spotify:track:a", "spotify:track:b", "spotify:track:d", "spotify:track:e"],
+    ]);
+    expect(spotifyClient.getPlaylistItems).toHaveBeenCalledWith("Comebacks", undefined);
+  });
+
+  it("rejects a missing additional playlist instead of returning just the source tracks", async () => {
+    const spotifyClient = {
+      findPlaylistByName: async (name: string) => name === "Rock" ? { id: "rock", name } : null,
+      getPlaylistItems: async () => [buildItem("spotify:track:a", null)],
+    } as unknown as SpotifyClient;
+    const definitions = createPlaylistRecentDefinitions({
+      configs: parseRecentFromPlaylists("Rock:1:Comebacks"),
+      playlistPrefix: "", playlistSuffix: "[AUTO]", coverColor: "14532D", logger: log,
+    });
+    await expect(definitions[0].resolveTrackUrisAsync?.(spotifyClient)).rejects.toThrow();
   });
 
   it("returns all tracks when the window is larger than the playlist", async () => {

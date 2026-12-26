@@ -55,6 +55,8 @@ export const messages = {
     `Updated playlists for ${label} (updated=${updated}/${total}, Spotify API requests: ${requests}).`,
   syncRateLimited: (retryAfter: number, nextAttempt: string) =>
     `Sync rate-limited. Retry after ${retryAfter}s. Next attempt after ${nextAttempt}.`,
+  scheduleReadFailed: () => "Could not read the schedule. Checks will start immediately.",
+  scheduleWriteFailed: () => "Could not save the schedule. A check may repeat on restart.",
   syncFailed: (mode: string, message: string) => `Sync failed (${mode}): ${message}`,
   playlistCreated: (name: string) => `Created "${name}".`,
   coverUploaded: (name: string) => `Cover uploaded "${name}".`,

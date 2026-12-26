@@ -4,6 +4,7 @@ import ui from "@nuxt/ui/vite";
 
 const api = "http://127.0.0.1:3030";
 const port = 5173;
+const neutral = "neutral";
 
 export default defineConfig({
   server: {
@@ -36,7 +37,7 @@ export default defineConfig({
     ui({
       colorMode: false,
       icon: { clientBundle: { scan: true, sizeLimitKb: 100 } },
-      ui: { colors: { primary: "emerald", neutral: "zinc" } },
+      ui: { colors: { primary: "blue", secondary: neutral, neutral } },
     }),
   ],
 });

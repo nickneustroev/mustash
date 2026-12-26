@@ -5,7 +5,9 @@ import { URL } from "node:url";
 import type { Logger, OAuthTokenStore, OAuthTokens, SpotifyAuthConfig } from "../shared/types.js";
 import { t } from "../i18n/index.js";
 import { currentRun, progress } from "../core/run.js";
-import { recordRateLimit, SpotifyRateLimitError } from "./errors.js";
+import { recordRateLimit, SpotifyAccessError, SpotifyRateLimitError } from "./errors.js";
+import { recoverSpotify } from "./recovery.js";
+import { withSpotifyAttempts } from "../core/network-diagnostics.js";
 
 interface SpotifyTokenResponse {
   access_token: string;
@@ -232,7 +234,7 @@ export class AuthManager {
       refresh_token: refreshToken,
     });
 
-    const response = await this.fetchImpl("https://accounts.spotify.com/api/token", {
+    const request = () => this.fetchImpl("https://accounts.spotify.com/api/token", {
       method: "POST",
       headers: {
         Authorization: basicAuthHeader(this.cfg.spotifyClientId, this.cfg.spotifyClientSecret),
@@ -242,10 +244,13 @@ export class AuthManager {
       signal: AbortSignal.timeout(this.cfg.requestTimeoutMs),
     });
 
+    const response = await withSpotifyAttempts(() => recoverSpotify(request, this.log));
     if (!response.ok) {
       if (response.status === 429) throw new SpotifyRateLimitError(recordRateLimit(response).seconds);
       const payload = await response.text();
-      throw new Error(t("spotifyTokenRefreshFailed", response.status, payload));
+      const message = t("spotifyTokenRefreshFailed", response.status, payload);
+      if ([400, 401, 403].includes(response.status)) throw new SpotifyAccessError(message);
+      throw new Error(message);
     }
 
     const data = (await response.json()) as SpotifyTokenResponse;

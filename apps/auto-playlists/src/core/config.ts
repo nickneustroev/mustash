@@ -78,6 +78,7 @@ export const configSchema = z.object({
   EXCLUDE_PLAYLIST_TITLE: optionalEnv(z.string().trim()).default(""),
   SPOTIFY_PROXY_URL: optionalEnv(z.string()).default(""),
   SPOTIFY_PROXY_REQUIRED: optionalEnv(z.enum(["true", "false"])).transform(v => v === "true"),
+  NETWORK_DIAGNOSTICS: optionalEnv(z.enum(["true", "false"])).transform(v => v === "true"),
   PORT: optionalEnv(z.coerce.number().int().min(1).max(65535)),
   APP_LOCALE: optionalEnv(z.enum(["EN", "RU"])).default(DEFAULT_APP_LOCALE),
 });
@@ -208,7 +209,8 @@ export function getSafeConfigForLogs(cfg: AppConfig): Record<string, string | nu
       })
       .join(";"),
     autoPlaylistsRecentFromPlaylists: cfg.autoPlaylistsRecentFromPlaylists
-      .map((config) => `${playlistLabel(config.sourceName)}:${config.windows.join(",")}`)
+      .map((config) => `${playlistLabel(config.sourceName)}:${config.windows.join(",")}` +
+        (config.additionalPlaylistName ? ":" + playlistLabel(config.additionalPlaylistName) : ""))
       .join(";"),
     excludePlaylistTitle: playlistLabel(cfg.excludePlaylistTitle),
     spotifyProxyConfigured: cfg.spotifyProxyUrl.length > 0,
@@ -261,6 +263,7 @@ export function stripMergedSavedOrderPrefix(targetName: string): {
 export interface PlaylistRecentConfig {
   sourceName: string;
   windows: number[];
+  additionalPlaylistName?: string;
 }
 
 export function parseMergedPlaylists(value: string | undefined): MergedPlaylistConfig[] {
@@ -352,7 +355,10 @@ export function parseRecentFromPlaylists(value: string | undefined): PlaylistRec
       );
     }
 
-    const windowsPart = entry.slice(separatorIndex + 1).trim();
+    const [sizes, additional, ...extra] = entry.slice(separatorIndex + 1).split(":");
+    if (extra.length) throw new Error('Expected format "Source:50,100" or "Source:50,100:Additional".');
+    const windowsPart = sizes!.trim();
+    const additionalPlaylistName = additional?.trim();
     if (windowsPart.length === 0) {
       throw new Error(
         `AUTO_PLAYLISTS_RECENT_FROM_PLAYLISTS entry "${sourceName}" must contain at least one window size.`,
@@ -376,7 +382,7 @@ export function parseRecentFromPlaylists(value: string | undefined): PlaylistRec
     seenSources.add(label);
     if (ref) seenIds.add(ref.id);
 
-    result.push({ sourceName, windows });
+    result.push({ sourceName, windows, ...(additionalPlaylistName && { additionalPlaylistName }) });
   }
 
   return result;

@@ -1,4 +1,10 @@
 import { EventEmitter } from "node:events";
+import { dirname, resolve } from "node:path";
+import { BackupJob } from "./backup-job.js";
+import { BackupStore } from "./backup-store.js";
+import type { BackupProgress } from "../shared/backup.js";
+import { createDiagnosticLog } from "../core/diagnostic-log.js";
+import { NetworkDiagnostics } from "../core/network-diagnostics.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { INestApplicationContext } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -30,16 +36,27 @@ export class Controller {
   private spotify: SpotifyClient | undefined;
   private catalog: PlaylistOption[] | null = null;
   private loading: Promise<PlaylistOption[]> | undefined;
+  private backup: BackupJob | undefined;
+  private backupWork: Promise<void> | undefined;
   private busy = false;
   private closing = false;
   private stopping?: Promise<void> | undefined;
   private panelStarted = false;
   private checkingNetwork?: AbortController;
+  private proxyRetry: NodeJS.Timeout | undefined;
   private databaseCheck = 0;
+  private readonly diagnostic: ReturnType<typeof createDiagnosticLog>;
+  private readonly diagnostics: NetworkDiagnostics;
+  private readonly network: typeof fetch;
+  private readonly availabilityFetch: typeof fetch;
 
   // Use the same Undici release for fetch and ProxyAgent, including token requests.
-  constructor(readonly settings: Settings, private readonly network = undiciFetch as unknown as typeof fetch,
-    private readonly probes = checks) {
+  constructor(readonly settings: Settings, network = undiciFetch as unknown as typeof fetch,
+    private readonly probes = checks, readonly backups = new BackupStore(resolve("backups"))) {
+    this.diagnostic = createDiagnosticLog(dirname(settings.stateFile));
+    this.diagnostics = new NetworkDiagnostics(this.diagnostic, () => settings.detailedDiagnostics);
+    this.network = this.diagnostics.wrap(network);
+    this.availabilityFetch = this.diagnostics.wrap(network, true);
     this.status = stopped(settings.blockedUntil, {
       database: settings.databaseUrl ? "checking" : "absent",
       proxy: settings.proxyUrl ? "checking" : "absent",
@@ -56,13 +73,31 @@ export class Controller {
     state.database = address ? "checking" : "absent";
     this.notify();
     if (!address) return;
-    const ok = await this.probes.database(address).then(() => true, () => false);
+    const ok = await this.diagnostics.probe("database", () => this.probes.database(address)).then(() => true, () => false);
     if (this.closing || id !== this.databaseCheck || state.database !== "checking") return;
     state.database = ok ? "available" : "unavailable";
     this.notify();
   }
 
+  private async probeProxy(address: string, signal: AbortSignal) {
+    const state = this.status.connections;
+    const previous = state.proxy;
+    const ok = await this.diagnostics.probe("proxy", () => this.probes.proxy(address, signal)).then(() => true, () => false);
+    // A real response through this proxy takes precedence over a delayed probe.
+    if (signal.aborted || this.closing || state.proxy !== previous || address !== this.settings.proxyUrl) return;
+    state.proxy = ok ? "available" : "unavailable";
+    clearTimeout(this.proxyRetry);
+    if (!ok && this.panelStarted) {
+      this.proxyRetry = setTimeout(() => {
+        if (!signal.aborted && state.proxy === "unavailable") void this.probeProxy(address, signal);
+      }, 30_000).unref();
+    }
+    this.notify();
+    return ok;
+  }
+
   private async checkNetwork(workerStarting = false) {
+    clearTimeout(this.proxyRetry);
     this.checkingNetwork?.abort();
     this.checkingNetwork = new AbortController();
     const { signal } = this.checkingNetwork;
@@ -72,26 +107,19 @@ export class Controller {
     state.proxy = address ? "checking" : "absent";
     state.spotify = this.settings.blockedUntil > Date.now() || workerStarting ? "unknown" : "checking";
     this.notify();
-    if (address) {
-      const ok = await this.probes.proxy(address, signal).then(() => true, () => false);
-      if (signal.aborted || state.proxy !== "checking") return;
-      state.proxy = ok ? "available" : "unavailable";
-      this.notify();
-    }
-    if (state.proxyRequired && state.proxy !== "available") {
-      state.spotify = "unavailable";
+    const proxyAvailable = address ? await this.probeProxy(address, signal) : false;
+    if (signal.aborted || proxyAvailable === undefined) return;
+    if (state.proxyRequired && !proxyAvailable) {
+      state.spotify = "unknown";
       this.notify();
       return;
     }
     // A worker already validates the authenticated profile through its own request queue.
     if (workerStarting || this.settings.blockedUntil > Date.now()) return;
-    const via = state.proxy === "available" ? address : "";
-    let result = await this.probes.spotify(via, this.network, signal).catch(() => null);
-    if (!result && via && !signal.aborted) {
-      state.proxy = "unavailable";
-      if (!state.proxyRequired && this.settings.blockedUntil <= Date.now()) {
-        result = await this.probes.spotify("", this.network, signal).catch(() => null);
-      }
+    const via = proxyAvailable ? address : "";
+    let result = await this.probes.spotify(via, this.availabilityFetch, signal).catch(() => null);
+    if (!result && via && !signal.aborted && !state.proxyRequired && this.settings.blockedUntil <= Date.now()) {
+      result = await this.probes.spotify("", this.availabilityFetch, signal).catch(() => null);
     }
     if (signal.aborted) return;
     if (result?.limitedUntil) {
@@ -100,7 +128,7 @@ export class Controller {
       try { this.settings.block(result.limitedUntil); }
       catch { this.log("error", "Не удалось сохранить срок ограничения Spotify"); }
     } else {
-      state.spotify = result?.reachable ? "reachable" : "unavailable";
+      state.spotify = !result ? "no-response" : result.reachable ? "reachable" : "unavailable";
     }
     this.notify();
   }
@@ -131,15 +159,16 @@ export class Controller {
 
   async command(action: string, payload: unknown) {
     if (this.closing) throw new InputError("Mustash завершает работу");
+    if (this.backupWork && action !== "stop") throw new InputError("Дождитесь завершения бэкапа или отмените его.");
     if (this.busy) throw new InputError("Дождитесь завершения предыдущей команды");
     this.busy = true;
     try {
       if (action === "save") {
         if (this.active && this.status.catalogOnly) throw new InputError("Дождитесь загрузки плейлистов или остановите её");
         const restart = !!this.active;
-        const { connectionChanged, proxyChanged, databaseChanged } = this.settings.save(payload);
+        const { connectionChanged, proxyChanged, databaseChanged, diagnosticsOnly } = this.settings.save(payload);
         if (connectionChanged) this.catalog = null;
-        if (restart) {
+        if (restart && !diagnosticsOnly) {
           await this.stop();
           if (Object.keys(this.settings.view().errors).length) this.settings.setEnabled(false);
           else if (!this.closing) this.start(false, true);
@@ -148,6 +177,18 @@ export class Controller {
         if (this.panelStarted && databaseChanged) void this.checkDatabase();
         if (this.panelStarted && proxyChanged) void this.checkNetwork(!!this.active);
         this.log("info", "Настройки сохранены");
+      } else if (action === "sync") {
+        const run = this.active?.run;
+        if (!run || run.signal.aborted || this.status.phase !== "running" || this.status.catalogOnly) {
+          throw new InputError("Сначала запустите синхронизацию.");
+        }
+        if (this.status.blockedUntil > Date.now() || this.status.spotifyRetryAt) {
+          throw new InputError("Дождитесь восстановления доступа к Spotify.");
+        }
+        const mode = payload && typeof payload === "object" && "mode" in payload ? payload.mode : undefined;
+        const start = typeof mode === "string" && run.syncGroups?.get(mode);
+        if (!start) throw new InputError("Группа синхронизации не настроена.");
+        if (!runs.run(run, start)) throw new InputError("Группа уже в очереди, выполняется или временно приостановлена.");
       } else if (action === "start") {
         if (this.active && this.status.catalogOnly) throw new InputError("Дождитесь загрузки плейлистов");
         if (!this.active) this.start(false, true);
@@ -162,18 +203,31 @@ export class Controller {
     }
   }
 
-  async playlists(refresh: boolean) {
+  async playlists(refresh: boolean, includeLiked = false): Promise<PlaylistOption[] | null> {
     if (this.closing || this.busy || this.stopping) throw new InputError("Дождитесь завершения команды");
-    if (this.loading) return this.loading;
+    if (this.backupWork && this.status.catalogOnly) {
+      if (!refresh) return this.catalog;
+      throw new InputError("Дождитесь завершения бэкапа.");
+    }
+    if (this.status.spotifyRetryAt) {
+      if (!refresh) return this.catalog;
+      throw new InputError("Spotify недоступен. Дождитесь восстановления соединения.");
+    }
+    if (this.loading) {
+      const items = await this.loading;
+      if (!includeLiked) return items.filter(item => item.id !== "liked");
+      if (items[0]?.id === "liked") return items;
+      return this.playlists(true, true);
+    }
     const limited = this.settings.blockedUntil > Date.now();
     if (!refresh && (this.catalog || limited || this.status.phase !== "running")) return this.catalog;
     if (limited) throw new InputError("Не удалось загрузить плейлисты");
     if (this.active && this.status.phase !== "running") throw new InputError("Дождитесь подключения к Spotify");
-    this.loading = this.loadCatalog().finally(() => { this.loading = undefined; });
+    this.loading = this.loadCatalog(includeLiked).finally(() => { this.loading = undefined; });
     return this.loading;
   }
 
-  private async loadCatalog() {
+  private async loadCatalog(includeLiked: boolean) {
     // A one-off connection reuses OAuth, the request queue and proxy without starting any sync jobs.
     const active = this.active ?? this.start(false, false, true);
     try {
@@ -183,6 +237,11 @@ export class Controller {
       const items = await runs.run(active.run, () => client.listPlaylists());
       active.abort.signal.throwIfAborted();
       this.catalog = items;
+      if (includeLiked) {
+        const total = await runs.run(active.run, () => client.savedTrackCount()).catch(() => undefined);
+        active.abort.signal.throwIfAborted();
+        return [{ id: "liked", name: "Избранное", owner: "", ...(total !== undefined && { total }) }, ...items];
+      }
       return items;
     } catch {
       if (active.run.status.blockedUntil > Date.now()) throw new InputError("Не удалось загрузить плейлисты");
@@ -193,7 +252,50 @@ export class Controller {
     }
   }
 
-  private start(interactive: boolean, remember: boolean, catalogOnly = false) {
+  get backupProgress() { return this.backup?.progress ?? null; }
+
+  startBackup(ids: unknown) {
+    if (this.backupWork) throw new InputError("Бэкап уже создаётся.");
+    if (this.busy || this.stopping || this.closing || this.loading || (this.active && this.status.phase !== "running")) {
+      throw new InputError("Дождитесь завершения текущей команды.");
+    }
+    if (this.settings.blockedUntil > Date.now() || this.status.spotifyRetryAt) {
+      throw new InputError("Дождитесь восстановления доступа к Spotify.");
+    }
+    const job = new BackupJob(ids, this.catalog);
+    const active = this.active ?? this.start(false, false, true, job.progress);
+    this.backup = job;
+    const signal = AbortSignal.any([active.abort.signal, job.abort.signal]);
+    const run = { ...active.run, signal, backup: job.progress };
+    const work = runs.run(run, async () => {
+      await active.ready;
+      if (!this.spotify && !signal.aborted) throw new Error("Spotify connection failed");
+      const file = await job.collect(this.spotify, signal);
+      await this.backups.save(file);
+      const label = file.status === "complete" ? "Бэкап создан" : file.status === "partial" ? "Бэкап неполный" : "Бэкап отменён";
+      this.log(file.status === "complete" ? "info" : "warn",
+        label + ". Треков: " + file.trackCount + ". Запросы к Spotify API: " + file.spotifyRequests + ".");
+    }).catch(() => {
+      job.progress.phase = "error";
+      job.progress.error = "Не удалось создать бэкап. Проверьте подключение к Spotify и доступ к папке backups.";
+      this.log("error", job.progress.error);
+    });
+    this.backupWork = work;
+    void work.then(async () => {
+      if (active.run.status.catalogOnly && this.active === active) await this.stop();
+    }).catch(() => this.log("error", "Не удалось закрыть подключение после бэкапа.")).finally(() => {
+      if (job.progress.phase !== "error") this.backup = undefined;
+      this.backupWork = undefined;
+    });
+  }
+
+  cancelBackup() {
+    if (!this.backupWork || !this.backup) return;
+    this.backup.cancel();
+    if (this.active?.run.status.catalogOnly) this.active.abort.abort();
+  }
+
+  private start(interactive: boolean, remember: boolean, catalogOnly = false, backup?: BackupProgress) {
     const config = this.settings.config();
     if (!catalogOnly) this.catalog = null;
     if (remember) this.settings.setEnabled(true);
@@ -221,11 +323,24 @@ export class Controller {
       warn: message => this.log("warn", clean(message)),
       error: message => this.log("error", clean(message)),
     };
+    let nextProxyCheck = 0;
     const run: Run = {
+      syncGroups: new Map(),
+      ...(backup && { backup }),
       config, log, interactive, status, signal: abort.signal, stateFile: this.settings.stateFile,
       changed: this.notify,
+      diagnostic: this.diagnostic,
+      checkProxy: () => {
+        if (abort.signal.aborted || connections.proxy === "checking" || Date.now() < nextProxyCheck) return;
+        nextProxyCheck = Date.now() + 30000;
+        connectionProgress({ proxy: "checking" });
+        void this.probeProxy(config.spotifyProxyUrl, this.checkingNetwork?.signal ?? abort.signal);
+      },
       blocked: until => {
         status.blockedUntil = until;
+        for (const cycle of Object.values(status.cycles)) {
+          if (cycle.nextAt && cycle.nextAt < until) cycle.nextAt = until;
+        }
         this.notify();
         this.settings.block(until);
       },
@@ -258,6 +373,8 @@ export class Controller {
         proxy = new ProxyAgent(config.spotifyProxyUrl);
         const dispatcher = proxy;
         run.fetch = async (url, init) => {
+          // The API client owns its rotating proxy pool. Only OAuth needs this default.
+          if (init && "dispatcher" in init && init.dispatcher instanceof ProxyAgent) return this.network(url, init);
           const options: RequestInit = { ...init };
           Object.assign(options, { dispatcher });
           try {
@@ -265,7 +382,7 @@ export class Controller {
             connectionProgress({ proxy: "available" });
             return response;
           } catch (error) {
-            connectionProgress({ proxy: "unavailable" });
+            run.checkProxy?.();
             throw error;
           }
         };
@@ -293,6 +410,7 @@ export class Controller {
 
   shutdown() {
     this.closing = true;
+    clearTimeout(this.proxyRetry);
     this.checkingNetwork?.abort();
     return this.stop();
   }
@@ -309,6 +427,7 @@ export class Controller {
       this.notify();
       active.abort.abort();
       await active.ready;
+      await this.backupWork;
       this.spotify = undefined;
       await this.closeContext?.();
       this.closeContext = undefined;

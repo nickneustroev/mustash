@@ -1,8 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Logger, SpotifyClientConfig } from "../src/shared/types.js";
 import { SpotifyClient } from "../src/spotify/spotify-client.js";
+import { cycleRequests, runs, type Run } from "../src/core/run.js";
 import { SpotifyRateLimitError } from "../src/spotify/errors.js";
 import type { AuthManager } from "../src/spotify/auth-manager.js";
+
+// The named node:timers/promises import otherwise retains the real clock.
+vi.mock("node:timers/promises", async importOriginal => ({
+  ...await importOriginal(),
+  setTimeout: (ms: number, _: undefined, { signal }: { signal: AbortSignal }) => new Promise<void>((resolve, reject) => {
+    signal.throwIfAborted();
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, ms);
+    function cancel() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", cancel, { once: true });
+  }),
+}));
 
 const log: Logger = {
   info: vi.fn(),
@@ -23,6 +41,28 @@ function createClient(fetchImpl: typeof fetch, overrides: Partial<SpotifyClientC
   } as unknown as AuthManager;
 
   return new SpotifyClient(auth, { ...cfg, ...overrides }, log, fetchImpl);
+}
+
+function requiredProxyClient() {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const fetchImpl = vi.fn<typeof fetch>();
+  const client = createClient(fetchImpl, {
+    spotifyProxyUrl: "http://127.0.0.1:8888",
+    spotifyProxyRequired: true,
+  });
+  const run = {
+    signal: controller.signal,
+    log,
+    status: {
+      phase: "running",
+      blockedUntil: 0,
+      connections: { proxy: "available", proxyRequired: true, spotify: "available" },
+    },
+    changed: vi.fn(),
+    checkProxy: vi.fn().mockResolvedValue(undefined),
+  } as unknown as Run;
+  return { client, fetchImpl, run, controller };
 }
 
 describe("SpotifyClient rate limiting", () => {
@@ -56,7 +96,8 @@ describe("SpotifyClient rate limiting", () => {
       );
 
     const client = createClient(fetchImpl);
-    const request = client.getCurrentUserId();
+    const counter = { count: 0 };
+    const request = cycleRequests.run(counter, () => client.getCurrentUserId());
 
     await vi.advanceTimersByTimeAsync(1249);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -64,6 +105,7 @@ describe("SpotifyClient rate limiting", () => {
     await vi.advanceTimersByTimeAsync(100);
     await expect(request).resolves.toBe("user-1");
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(counter.count).toBe(2);
   });
 
   it("serializes concurrent requests and spaces them out", async () => {
@@ -80,9 +122,15 @@ describe("SpotifyClient rate limiting", () => {
     });
 
     const client = createClient(fetchImpl);
-    const requests = [client.getCurrentUserId(), client.getCurrentUserId(), client.getCurrentUserId()];
+    const counter = { count: 0 };
+    const requests = [
+      client.getCurrentUserId(),
+      cycleRequests.run(counter, () => client.getCurrentUserId()),
+      client.getCurrentUserId(),
+    ];
 
     await vi.runAllTimersAsync();
+    expect(counter.count).toBe(1);
     await expect(Promise.all(requests)).resolves.toEqual(["user-1", "user-2", "user-3"]);
     expect(fetchImpl).toHaveBeenCalledTimes(3);
     expect(startedAt[1] - startedAt[0]).toBeGreaterThanOrEqual(cfg.minRequestGapMs);
@@ -128,6 +176,105 @@ describe("SpotifyClient rate limiting", () => {
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringMatching(/Requests are paused until \d{4}-\d{2}-\d{2}T/),
     );
+  });
+
+  it("backs off in the same queue, renews the proxy and reports an outage and recovery once", async () => {
+    const { client, fetchImpl, run } = requiredProxyClient();
+    const delays = [10, 30, 60, 120, 300, 300];
+    for (let i = 0; i < delays.length; i++) {
+      fetchImpl.mockRejectedValueOnce(new DOMException("Request timeout", "TimeoutError"));
+    }
+    fetchImpl
+      .mockResolvedValueOnce(Response.json({ id: "user-1" }))
+      .mockResolvedValueOnce(Response.json({ id: "user-2" }));
+
+    try {
+      const firstRequest = runs.run(run, () => client.getCurrentUserId());
+      const queued = runs.run(run, () => client.getCurrentUserId());
+      await vi.advanceTimersByTimeAsync(0);
+      for (const [index, seconds] of delays.entries()) {
+        expect(run.status.spotifyRetryAt).toBe(Date.now() + seconds * 1000);
+        expect(run.status.connections).toMatchObject({ proxy: "available", spotify: "no-response" });
+        expect(run.checkProxy).toHaveBeenCalledTimes(index + 1);
+        expect(log.error).toHaveBeenCalledTimes(1);
+        expect(log.info).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+        expect(fetchImpl).toHaveBeenCalledTimes(index + 1);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await expect(firstRequest).resolves.toBe("user-1");
+      expect(run.status.spotifyRetryAt).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(cfg.minRequestGapMs);
+      await expect(queued).resolves.toBe("user-2");
+      expect(fetchImpl).toHaveBeenCalledTimes(delays.length + 2);
+      expect(log.error).toHaveBeenCalledTimes(1);
+      expect(log.info).toHaveBeenCalledTimes(1);
+      const [first, retry] = fetchImpl.mock.calls.map(([, init]) => (init as { dispatcher?: unknown }).dispatcher);
+      expect(first).toBeTruthy();
+      expect(retry).toBeTruthy();
+      expect(retry).not.toBe(first);
+      expect(run.status.connections).toMatchObject({ proxy: "available", spotify: "available" });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("resets the 5xx backoff after recovery and cancels pending retries on stop", async () => {
+    const { client, fetchImpl, run, controller } = requiredProxyClient();
+    fetchImpl
+      .mockResolvedValueOnce(new Response("", { status: 503 }))
+      .mockResolvedValueOnce(new Response("", { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ id: "user-1" }))
+      .mockResolvedValueOnce(new Response("", { status: 500 }));
+
+    try {
+      const request = runs.run(run, () => client.getCurrentUserId());
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(run.status.spotifyRetryAt).toBe(Date.now() + 30_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(request).resolves.toBe("user-1");
+      expect(run.status.spotifyRetryAt).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(cfg.minRequestGapMs);
+      const pending = runs.run(run, () => client.getCurrentlyPlaying());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(run.status.spotifyRetryAt).toBe(Date.now() + 10_000);
+      expect(run.checkProxy).not.toHaveBeenCalled();
+      const cancelled = expect(pending).rejects.toThrow();
+      controller.abort();
+      await cancelled;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+      expect(log.info).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("probes with GET instead of replaying an unconfirmed playlist creation", async () => {
+    const { client, fetchImpl, run } = requiredProxyClient();
+    fetchImpl.mockRejectedValueOnce(new TypeError("disconnected")).mockResolvedValueOnce(Response.json({ id: "me" }));
+    try {
+      const request = runs.run(run, () => client.createPlaylist("demo", ""));
+      const failed = expect(request).rejects.toThrow("не подтвердил запись");
+      await vi.advanceTimersByTimeAsync(10_000);
+      await failed;
+      expect(fetchImpl.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+        ["https://api.spotify.com/v1/me/playlists", "POST"],
+        ["https://api.spotify.com/v1/me", "GET"],
+      ]);
+    } finally { await client.close(); }
+  });
+
+  it.each([401, 403])("limits authorization retries for HTTP %s", async status => {
+    vi.useFakeTimers();
+    const auth = { getAccessToken: vi.fn(async () => "token"), handleUnauthorized: vi.fn(async () => {}) };
+    const network = vi.fn(async () => new Response("denied", { status }));
+    const client = new SpotifyClient(auth as unknown as AuthManager, cfg, log, network);
+    const result = expect(client.getCurrentlyPlaying()).rejects.toThrow(String(status));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await result;
+    expect(auth.handleUnauthorized).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+    expect(network).toHaveBeenCalledTimes(status === 401 ? 2 : 1);
   });
 
   it("uses configured proxy when startup validation succeeds", async () => {

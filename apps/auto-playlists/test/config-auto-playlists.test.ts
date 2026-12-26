@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Settings } from "../src/control/settings.js";
 import {
   parseHexColor,
   getSafeConfigForLogs,
@@ -17,6 +18,7 @@ const ENV_KEYS = [
   "POLL_INTERVAL_MS",
   "SPOTIFY_MIN_REQUEST_GAP_MS",
   "TRACK_MONITORING_ENABLED",
+  "NETWORK_DIAGNOSTICS",
   "AUTO_PLAYLISTS_PLAYLIST_PREFIX",
   "AUTO_PLAYLISTS_PLAYLIST_SUFFIX",
   "AUTO_PLAYLISTS_FREQUENT_SYNC_INTERVAL_MS",
@@ -55,6 +57,14 @@ describe("auto-playlists config parsers", () => {
       process.env[key] = value;
     }
     originalEnv.clear();
+  });
+
+  it.each([undefined, "", "false", "true", "invalid"])("reads NETWORK_DIAGNOSTICS=%s in the panel and backend", (raw) => {
+    const settings = new Settings("", { NETWORK_DIAGNOSTICS: raw }, 3030);
+    const { values, errors } = settings.view();
+    expect(settings.detailedDiagnostics).toBe(raw === "true");
+    expect(values.NETWORK_DIAGNOSTICS).toBe(raw || "false");
+    expect(Boolean(errors.NETWORK_DIAGNOSTICS)).toBe(raw === "invalid");
   });
 
   it("parses, deduplicates and sorts saved recent windows", () => {

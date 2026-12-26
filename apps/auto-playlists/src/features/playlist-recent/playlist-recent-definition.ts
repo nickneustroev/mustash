@@ -70,21 +70,23 @@ export async function resolvePlaylistRecentTrackUris(
   const items = await context.getPlaylistItems(source.id, maxItems);
   const seen = new Set<string>();
   const trackUris: string[] = [];
+  function append(uri: string) {
+    if (seen.has(uri)) return;
+    const trackId = extractTrackId(uri);
+    if (trackId !== null && excludedTrackIds.has(trackId)) return;
+    seen.add(uri);
+    trackUris.push(uri);
+  }
   for (const item of items) {
-    if (seen.has(item.trackUri)) {
-      continue;
+    append(item.trackUri);
+    if (trackUris.length >= windowSize) break;
+  }
+  if (config.additionalPlaylistName) {
+    const additional = await context.findPlaylistByName(config.additionalPlaylistName);
+    if (!additional) {
+      throw new Error(t("recentFromPlaylistSourceNotFound", playlistLabel(config.additionalPlaylistName)));
     }
-    seen.add(item.trackUri);
-
-    const trackId = extractTrackId(item.trackUri);
-    if (trackId !== null && excludedTrackIds.has(trackId)) {
-      continue;
-    }
-
-    trackUris.push(item.trackUri);
-    if (trackUris.length >= windowSize) {
-      break;
-    }
+    for (const item of await context.getPlaylistItems(additional.id)) append(item.trackUri);
   }
   return trackUris;
 }

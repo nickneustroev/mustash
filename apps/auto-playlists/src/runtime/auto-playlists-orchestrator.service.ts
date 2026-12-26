@@ -1,3 +1,4 @@
+import { dirname, join } from "node:path";
 import type { PrismaClient } from "@prisma/client";
 import { Inject, Injectable, type OnApplicationShutdown, type OnModuleInit } from "@nestjs/common";
 import { type AppConfig, getSafeConfigForLogs } from "../core/config.js";
@@ -22,6 +23,7 @@ import { t } from "../i18n/index.js";
 import { connectionProgress, currentRun, progress } from "../core/run.js";
 import type { SpotifyClient } from "../spotify/spotify-client.js";
 import type { TrackWatcher } from "./track-watcher.js";
+import { SyncSchedule } from "./sync-schedule.js";
 
 @Injectable()
 export class AutoPlaylistsOrchestratorService implements OnModuleInit, OnApplicationShutdown {
@@ -58,7 +60,11 @@ export class AutoPlaylistsOrchestratorService implements OnModuleInit, OnApplica
     progress({ authenticated: true, phase: "starting" });
     this.log.info(t("spotifyAuthReady"));
     await this.spotifyClient.initializeTransport();
-    if (currentRun()?.status.catalogOnly) return;
+    const run = currentRun();
+    if (run?.status.catalogOnly) return;
+    if (run?.spotifyUserId) {
+      run.schedule = new SyncSchedule(join(dirname(run.stateFile), "sync-schedule.json"), run.spotifyUserId, this.cfg, this.log);
+    }
     await this.databaseFeatures.initialize();
     currentRun()?.signal.throwIfAborted();
     if (this.cfg.databaseUrl) connectionProgress({ database: this.databaseFeatures.isPersistenceEnabled() ? "available" : "unavailable" });

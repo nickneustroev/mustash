@@ -1,5 +1,7 @@
 import { currentRun } from "../core/run.js";
 
+export class SpotifyAccessError extends Error {}
+
 export class SpotifyRateLimitError extends Error {
   public readonly retryAfterSeconds: number;
 

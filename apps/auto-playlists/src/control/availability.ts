@@ -30,7 +30,7 @@ async function proxy(address: string, signal: AbortSignal) {
       path: target, headers, signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
     });
     socket.destroy();
-    if (statusCode !== 200) throw new Error("Proxy CONNECT failed");
+    if (statusCode !== 200) throw Object.assign(new Error("Proxy CONNECT failed"), { statusCode });
   } finally {
     await client.destroy();
   }

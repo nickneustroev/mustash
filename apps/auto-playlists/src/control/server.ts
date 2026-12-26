@@ -3,6 +3,7 @@ import { lstat, readFile } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import type { Controller } from "./controller.js";
 import { InputError } from "./settings.js";
+import { backupNotes } from "../shared/backup.js";
 
 const mime: Record<string, string> = {
   ".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml",
@@ -66,6 +67,21 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
         if (path === "/api/settings") return reply(200, controller.settings.view());
         if (path === "/api/status") return reply(200, controller.status);
         if (path === "/api/events") return subscribe(res, controller);
+        if (path === "/api/backups") {
+          const progress = controller.backupProgress;
+          return reply(200, { history: await controller.backups.list(), progress });
+        }
+        const copy = /^\/api\/backups\/([0-9a-f_-]+)(\/download|\/notes)?$/.exec(path);
+        if (copy) {
+          const backup = await controller.backups.read(copy[1]!);
+          if (copy[2] === "/notes") return reply(200, backupNotes(backup.playlists));
+          if (copy[2] === "/download") {
+            res.setHeader("Content-Disposition", 'attachment; filename="' + backup.id + '.json"');
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            return res.end(JSON.stringify(backup, null, 2) + "\n");
+          }
+          return reply(200, backup);
+        }
         const file = path === "/" ? "index.html" : path.slice(1);
         if (!/^(index\.html|assets\/[\w.-]+)$/.test(file) || !mime[extname(file)]) return reply(404, {});
         const content = await readFile(resolve(root, file));
@@ -73,7 +89,7 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
         res.end(content);
         return;
       }
-      if (req.method !== "POST" || !/^\/api\/(save|stop|start|env|connection|playlists)$/.test(path)) return reply(404, {});
+      if (req.method !== "POST" || !/^\/api\/(save|stop|start|sync|env|connection|playlists|backups\/(start|cancel|delete))$/.test(path)) return reply(404, {});
       if (!origin || req.headers["content-type"] !== "application/json") return reply(403, {});
       if (path === "/api/connection") {
         if (req.headers["x-mustash-view"] !== "connection") return reply(403, {});
@@ -93,10 +109,20 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
         if (raw.length > 131072) return reply(413, { error: "Слишком большой запрос" });
       }
       const payload = JSON.parse(raw || "{}");
+      if (path.startsWith("/api/backups/")) {
+        if (path === "/api/backups/start") controller.startBackup(payload?.ids);
+        else if (path === "/api/backups/cancel") controller.cancelBackup();
+        else {
+          if (typeof payload?.id !== "string") throw new InputError("Выберите бэкап.");
+          await controller.backups.remove(payload.id);
+        }
+        return reply(200, { ok: true });
+      }
       if (path === "/api/playlists") {
-        return reply(200, { items: await controller.playlists(payload?.refresh === true) });
+        return reply(200, { items: await controller.playlists(payload?.refresh === true, payload?.includeLiked === true) });
       }
       await controller.command(path.slice(5), payload);
+      if (path === "/api/sync") return reply(200, { ok: true });
       reply(200, { settings: controller.settings.view(), status: controller.status });
     } catch (error) {
       if (error instanceof InputError) return reply(400, { error: error.message, fields: error.fields });

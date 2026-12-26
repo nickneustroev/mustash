@@ -1,4 +1,5 @@
 import { SpotifyRateLimitError } from "../shared/errors.js";
+import { SpotifyAccessError } from "../spotify/errors.js";
 import { decideTrackEvent, type TrackDecisionState } from "./track-decision.js";
 import type { Logger, PlaybackSnapshot } from "../shared/types.js";
 import type { SpotifyClient } from "../spotify/spotify-client.js";
@@ -70,8 +71,12 @@ export class TrackWatcher {
         }
       }
     } catch (error) {
+      if (this.stopped) return;
       progress({ pollFailed: true });
-      if (error instanceof SpotifyRateLimitError) {
+      if (error instanceof SpotifyAccessError) {
+        this.stopped = true;
+        this.logger.error("Spotify отказал в доступе. Проверьте права приложения и перезапустите отслеживание трека.");
+      } else if (error instanceof SpotifyRateLimitError) {
         delayMs = calculateBackoffDelayMs(
           this.opts.pollIntervalMs,
           error.retryAfterSeconds,

@@ -1,73 +1,66 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from "vue";
+import { computed } from "vue";
 import { playlistLabel, playlistRef, playlistValue, type PlaylistOption } from "../../auto-playlists/src/shared/playlist-ref";
 import { byId, byName, library } from "./library";
 
-const props = defineProps<{ label: string; multiple?: boolean; modelValue: string[] }>();
+const props = defineProps<{ label: string; multiple?: boolean; modelValue: string[]; sources?: PlaylistOption[]; disabled?: boolean }>();
+const search = defineModel<string>("search", { default: "" });
+const sourceMap = computed(() => new Map(props.sources?.map(item => [item.id, item])));
 const emit = defineEmits<{ "update:modelValue": [value: string[]] }>();
-const search = ref("");
-const group = useId();
-const results = computed(() => {
-  const term = search.value.trim().toLocaleLowerCase();
-  return library.value?.filter(item => item.name.toLocaleLowerCase().includes(term)) ?? [];
-});
 const selected = computed(() => props.modelValue.map(value => {
+  if (props.sources) {
+    const item = sourceMap.value.get(value);
+    return { value, item, name: item?.name ?? value, ambiguous: false };
+  }
   const ref = playlistRef(value);
   const matches = byName.value.get(value);
   const item = ref ? byId.value.get(ref.id) : matches?.[0];
   const ambiguous = !ref && (matches?.length ?? 0) > 1;
   return { value, item, name: item?.name ?? playlistLabel(value), ambiguous };
 }));
-const checked = computed(() => new Set(selected.value.map(entry => entry.item?.id)));
-const list = ref<HTMLElement>();
-watch(search, () => { if (list.value) list.value.scrollTop = 0; });
+const options = computed(() => {
+  if (props.sources) return props.sources.map(item => ({ ...item, value: item.id, description: detail(item) || undefined }));
+  const existing = new Map(selected.value.map(entry => [entry.item?.id, entry.value]));
+  return (library.value ?? []).map(item => ({
+    ...item, value: existing.get(item.id) ?? playlistValue(item), description: detail(item) || undefined,
+  }));
+});
 
 function detail(item: PlaylistOption) {
+  if (props.sources) return [item.owner, item.total == null ? "" : "Треков: " + item.total].filter(Boolean).join(" · ");
   if ((byName.value.get(item.name)?.length ?? 0) < 2) return "";
   return [item.owner, item.id.slice(-6)].filter(Boolean).join(" · ");
 }
-function remove(value: string) {
-  emit("update:modelValue", props.modelValue.filter(entry => entry !== value));
-}
-function select(item: PlaylistOption) {
-  const value = playlistValue(item);
-  if (!props.multiple) return emit("update:modelValue", [value]);
-  const existing = selected.value.find(entry => entry.item?.id === item.id);
-  if (existing) return remove(existing.value);
-  emit("update:modelValue", [...props.modelValue, value]);
+function update(value: string | string[] | null | undefined) {
+  emit("update:modelValue", Array.isArray(value) ? value : value ? [value] : []);
 }
 </script>
 
 <template>
   <div class="min-w-0 space-y-2" role="group" :aria-label="label">
-    <div v-if="selected.length" class="flex flex-wrap gap-1.5">
-      <div v-for="entry in selected" :key="entry.value" class="flex max-w-full items-center gap-1.5 rounded-md bg-elevated py-1 pr-1 pl-2 text-sm">
-        <span class="min-w-0 wrap-anywhere">
-          {{ entry.name }}
-          <span v-if="entry.item && detail(entry.item)" class="text-muted"> · {{ detail(entry.item) }}</span>
-          <span v-if="library && !entry.item" class="text-warning"> · Нет в списке</span>
-          <span v-else-if="entry.ambiguous" class="text-warning"> · Первое совпадение по названию</span>
-        </span>
-        <UButton size="xs" color="neutral" variant="subtle" icon="i-lucide-x" class="shrink-0"
-          :aria-label="'Убрать ' + entry.name" @click="remove(entry.value)" />
-      </div>
-    </div>
-    <div v-if="library?.length" class="overflow-hidden rounded-lg border border-default bg-default">
-      <div class="border-b border-default p-2">
-        <UInput v-model="search" type="search" icon="i-lucide-search" placeholder="Поиск по названию"
-          autocomplete="off" class="w-full" :aria-label="'Поиск по названию · ' + label" @keydown.enter.prevent />
-      </div>
-      <div ref="list" class="max-h-63 overflow-y-auto overscroll-contain">
-        <label v-for="item in results" :key="item.id" class="flex h-9 cursor-pointer items-center gap-2.5 px-3 text-sm hover:bg-muted"
-          :class="checked.has(item.id) ? 'bg-muted text-highlighted' : 'text-default'">
-          <input :type="multiple ? 'checkbox' : 'radio'" :name="group" :value="item.id" :checked="checked.has(item.id)"
-            class="size-4 shrink-0 cursor-pointer accent-primary" @change="select(item)" />
-          <span class="min-w-0 truncate" :title="item.name">{{ item.name }}</span>
-          <span v-if="detail(item)" class="ml-auto max-w-1/2 truncate text-xs text-muted" :title="item.id">{{ detail(item) }}</span>
-        </label>
-        <p v-if="!results.length" class="sub p-3" role="status">Ничего не найдено</p>
-      </div>
-    </div>
-    <p v-else-if="!selected.length" class="sub">{{ library ? 'Нет доступных плейлистов' : 'Загрузите плейлисты Spotify в начале страницы.' }}</p>
+    <UInputMenu v-if="sources || library?.length || selected.length"
+      v-model:search-term="search" :disabled="disabled" :reset-search-term-on-blur="!sources"
+      size="xl" delete-icon="i-lucide-trash-2"
+      :ui="{ tagsItemDelete: 'ml-[3px]' }"
+      :multiple="!!multiple" :model-value="multiple ? modelValue : modelValue[0]"
+      :clear="multiple ? undefined : { 'aria-label': 'Очистить · ' + label }"
+      :items="options" label-key="name" value-key="value"
+      open-on-click icon="i-lucide-search" :placeholder="!multiple && selected[0]?.name || 'Поиск по названию'"
+      autocomplete="off" class="w-full" :aria-label="'Поиск по названию · ' + label"
+      @update:model-value="update">
+      <template #tags-item-text="{ index }">
+        {{ selected[index].name }}
+        <span v-if="selected[index].item && detail(selected[index].item)" class="text-muted"> · {{ detail(selected[index].item) }}</span>
+        <span v-if="library && !selected[index].item" class="text-warning"> · Нет в списке</span>
+        <span v-else-if="selected[index].ambiguous" class="text-warning"> · Первое совпадение по названию</span>
+      </template>
+      <template #empty>Ничего не найдено</template>
+    </UInputMenu>
+    <p v-else class="sub">{{ library ? 'Нет доступных плейлистов' : 'Загрузите плейлисты Spotify в начале страницы.' }}</p>
+    <template v-if="!multiple && selected[0]">
+      <p v-if="library && !selected[0].item" class="text-xs text-warning">Нет в списке</p>
+      <p v-else-if="selected[0].ambiguous" class="text-xs text-warning">Первое совпадение по названию</p>
+      <p v-else-if="selected[0].item && detail(selected[0].item)" class="text-xs text-muted">{{ detail(selected[0].item) }}</p>
+    </template>
   </div>
 </template>

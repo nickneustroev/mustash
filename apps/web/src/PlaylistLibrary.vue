@@ -33,6 +33,13 @@ async function load(refresh: boolean) {
   }
 }
 
+const plural = new Intl.PluralRules("ru-RU");
+function loadedLabel(count: number) {
+  const form = plural.select(count);
+  if (form === "one") return "Загружен " + count + " плейлист Spotify";
+  return "Загружено " + count + (form === "few" ? " плейлиста Spotify" : " плейлистов Spotify");
+}
+
 watch([online, running, () => saved.value?.revision], (_, previous, onCleanup) => {
   onCleanup(() => pending?.abort());
   if (previous[2] !== saved.value?.revision) library.value = null;
@@ -42,17 +49,17 @@ watch([online, running, () => saved.value?.revision], (_, previous, onCleanup) =
 </script>
 
 <template>
-  <section class="panel flex flex-wrap items-center gap-3">
+  <section class="panel flex flex-wrap items-center gap-3 py-3 sm:py-3" aria-label="Плейлисты Spotify">
     <div class="mr-auto min-w-0">
-      <h2>Плейлисты Spotify</h2>
       <p v-if="connectionChanged" class="sub">Сначала сохраните изменения подключения.</p>
       <p v-else-if="missing" class="sub">Перед загрузкой проверьте настройки в разделе «Подключение».</p>
-      <p v-else-if="loading || status?.catalogOnly && active" class="sub" role="status">Загружаем плейлисты…</p>
-      <p v-else-if="library" class="sub" role="status">{{ library.length ? 'Доступно для выбора: ' + library.length : 'В вашей библиотеке пока нет плейлистов.' }}</p>
+      <p v-else-if="loading || status?.catalogOnly && active" class="sub" role="status">Загружаем плейлисты Spotify…</p>
+      <p v-else-if="library" class="text-sm font-medium" role="status">{{ loadedLabel(library.length) }}</p>
       <p v-else-if="!blocked" class="sub">Загрузите список для выбора источников. Синхронизация не запустится.</p>
+      <p v-else class="text-sm font-medium">Плейлисты Spotify</p>
     </div>
-    <UButton v-if="missing && !connectionChanged" to="/connection" variant="subtle" label="Подключение" />
-    <UButton v-else variant="subtle" :icon="library ? 'i-lucide-refresh-cw' : 'i-lucide-download'"
+    <UButton v-if="missing && !connectionChanged" to="/connection" variant="solid" label="Подключение" />
+    <UButton v-else variant="solid" :color="library ? 'secondary' : 'primary'" :icon="library ? 'i-lucide-refresh-cw' : 'i-lucide-download'"
       :label="library ? 'Обновить список' : 'Загрузить из Spotify'" :loading="loading"
       :disabled="!online || blocked || connectionChanged || (active && !running)" @click="load(true)" />
     <UAlert v-if="error" class="basis-full" color="error" variant="subtle" :title="error" />

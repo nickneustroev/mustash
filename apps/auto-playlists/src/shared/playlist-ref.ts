@@ -5,6 +5,7 @@ export interface PlaylistRef {
 
 export interface PlaylistOption extends PlaylistRef {
   owner: string;
+  total?: number;
 }
 
 // Keep the existing string grammar. Even names containing + ; : = are a single source.

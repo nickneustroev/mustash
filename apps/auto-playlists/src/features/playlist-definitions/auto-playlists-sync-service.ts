@@ -4,7 +4,7 @@ import { SpotifyRateLimitError } from "../../shared/errors.js";
 import type { Logger } from "../../shared/types.js";
 import type { SpotifyClient } from "../../spotify/spotify-client.js";
 import { t } from "../../i18n/index.js";
-import { currentRun, type Cycle } from "../../core/run.js";
+import { currentRun, cycleRequests, type Cycle } from "../../core/run.js";
 import type { AutoPlaylistDefinition } from "./auto-playlist-definition.js";
 import { fetchExcludedTrackIds } from "../exclude-playlist/exclude-playlist.js";
 import {
@@ -51,6 +51,8 @@ export class AutoPlaylistsSyncService {
   private drained: Promise<void> = Promise.resolve();
   private stopped = true;
   private nextAllowedSyncAtEpochMs = 0;
+  private nextIntervalAt = 0;
+  private initialAt: number | undefined;
   private readonly playlistIdsByDefinitionKey = new Map<string, string>();
   private readonly lastHashesByDefinitionKey = new Map<string, string>();
   private currentResolveContext: PlaylistResolveContext | null = null;
@@ -71,18 +73,34 @@ export class AutoPlaylistsSyncService {
     }
 
     this.stopped = false;
-    const initialDelayMs = Math.max(0, this.options.initialDelayMs ?? 0);
+    const run = currentRun();
+    run?.syncGroups?.set(this.options.syncModeName, () => {
+      if (this.stopped || this.running || Date.now() < this.nextAllowedSyncAtEpochMs) return false;
+      void this.syncNow();
+      return true;
+    });
+    const previous = run?.schedule?.get(this.options.syncModeName);
+    const now = Date.now();
+    const initialDelayMs = Math.max(0, previous
+      ? previous.at + this.options.syncIntervalMs - now
+      : this.options.initialDelayMs ?? 0);
+    if (initialDelayMs > 0) this.initialAt = now + initialDelayMs;
+    if (previous && this.initialAt) this.nextIntervalAt = this.initialAt;
+    else this.startInterval(now);
+    if (previous) {
+      this.report("done", { ...previous, lastSuccessAt: previous.at });
+    }
     if (initialDelayMs === 0) {
       void this.syncNow();
     } else {
+      if (!previous) this.report("queued");
       this.initialTimer = setTimeout(() => {
         this.initialTimer = null;
+        this.initialAt = undefined;
+        if (previous) this.startInterval(Date.now());
         void this.syncNow();
       }, initialDelayMs);
     }
-    this.timer = setInterval(() => {
-      void this.syncNow();
-    }, this.options.syncIntervalMs);
     this.logger.info(
       t(
         "syncActive",
@@ -94,12 +112,26 @@ export class AutoPlaylistsSyncService {
     );
   }
 
-  public stop(): Promise<void> {
-    this.stopped = true;
+  private startInterval(from: number): void {
+    if (this.timer) clearInterval(this.timer);
+    this.nextIntervalAt = from + this.options.syncIntervalMs;
+    this.timer = setInterval(() => {
+      this.nextIntervalAt = Date.now() + this.options.syncIntervalMs;
+      void this.syncNow();
+    }, this.options.syncIntervalMs);
+  }
+
+  private clearInitialTimer(): void {
+    this.initialAt = undefined;
     if (this.initialTimer) {
       clearTimeout(this.initialTimer);
       this.initialTimer = null;
     }
+  }
+
+  public stop(): Promise<void> {
+    this.stopped = true;
+    this.clearInitialTimer();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -108,21 +140,35 @@ export class AutoPlaylistsSyncService {
     return this.drained;
   }
 
-  private report(phase: Cycle["phase"], result: Partial<Cycle> = {}): void {
+  private report(phase?: Cycle["phase"], result: Partial<Cycle> = {}): void {
     const run = currentRun();
     if (!run || run.signal.aborted) return;
     const mode = this.options.syncModeName;
+    const previous = run.status.cycles[mode];
+    // Local backoff skips whole timer ticks. A shared limit delays requests within a tick.
+    const interval = this.options.syncIntervalMs;
+    const skipped = Math.max(0, Math.ceil((this.nextAllowedSyncAtEpochMs - this.nextIntervalAt) / interval));
+    let nextAt = this.nextIntervalAt + skipped * interval;
+    if (this.initialAt && this.initialAt >= this.nextAllowedSyncAtEpochMs) {
+      nextAt = Math.min(nextAt, this.initialAt);
+    }
+    nextAt = Math.max(nextAt, run.status.blockedUntil);
+    if (!phase && previous?.nextAt === nextAt) return;
     run.status.cycles[mode] = {
-      ...run.status.cycles[mode], total: this.options.definitions.length, phase, ...result,
+      ...previous,
+      total: this.options.definitions.length,
+      playlistNames: this.options.definitions.map(definition => definition.playlistName),
+      phase: phase ?? previous?.phase ?? "queued",
+      nextAt,
+      ...result,
     };
     run.changed();
   }
 
   public async syncNow(): Promise<void> {
-    if (this.stopped || this.running) {
-      return;
-    }
-    if (Date.now() < this.nextAllowedSyncAtEpochMs) {
+    if (this.stopped) return;
+    if (this.running || Date.now() < this.nextAllowedSyncAtEpochMs) {
+      this.report();
       return;
     }
 
@@ -132,7 +178,8 @@ export class AutoPlaylistsSyncService {
     this.report("queued");
     try {
       const runExclusive = this.options.runExclusive ?? defaultRunExclusive;
-      await runExclusive(this.options.syncModeName, async () => {
+      const requests = { count: 0 };
+      await runExclusive(this.options.syncModeName, () => cycleRequests.run(requests, async () => {
         if (this.stopped) return;
         this.report("running");
         this.logger.info(t("syncCycleStarted", this.options.syncLogLabel ?? this.options.syncModeName));
@@ -141,7 +188,6 @@ export class AutoPlaylistsSyncService {
           this.logger,
         );
         this.currentResolveContext = resolveContext;
-        this.spotifyClient.consumeCompletedRequestCount?.();
         await this.ensurePlaylists();
         const fetchSavedTracks = this.options.fetchSavedTracks ?? true;
         const databasePersistenceEnabled = this.options.isDatabasePersistenceEnabled?.() ?? true;
@@ -161,11 +207,13 @@ export class AutoPlaylistsSyncService {
         }
 
         let syncedPlaylists = 0;
+        let incomplete = false;
 
         for (const definition of this.options.definitions) {
           if (this.stopped) return;
           let playlistId = this.playlistIdsByDefinitionKey.get(definition.key);
           if (!playlistId) {
+            incomplete = true;
             continue;
           }
 
@@ -178,6 +226,7 @@ export class AutoPlaylistsSyncService {
                 resolveContext,
               );
             } catch (error) {
+              incomplete = true;
               this.logger.warn(
                 t("playlistTrackResolveFailed", definition.playlistName, (error as Error).message),
               );
@@ -225,6 +274,7 @@ export class AutoPlaylistsSyncService {
           }
 
           if (!synced) {
+            incomplete = true;
             continue;
           }
 
@@ -233,20 +283,31 @@ export class AutoPlaylistsSyncService {
           this.logger.info(t("playlistUpdated", definition.playlistName));
         }
 
-        const operations = this.spotifyClient.consumeCompletedRequestCount?.() ?? 0;
-        this.report("done", { at: Date.now(), updated: syncedPlaylists, operations });
+        const run = currentRun();
+        if (this.stopped || run?.signal.aborted) return;
+        const at = Date.now();
+        const result = { at, updated: syncedPlaylists, spotifyRequests: requests.count };
+        if (run?.schedule) {
+          // A manual check supersedes the first tick restored from disk.
+          this.clearInitialTimer();
+          this.startInterval(at);
+          run.schedule.save(this.options.syncModeName, incomplete ? null : result);
+        }
+        this.report("done", { ...result, lastSuccessAt: at });
         this.logger.info(
           t(
             "syncCycleCompleted",
             this.options.syncLogLabel ?? this.options.syncModeName,
             syncedPlaylists,
             this.options.definitions.length,
-            operations,
+            requests.count,
           ),
         );
-      });
+      }));
     } catch (error) {
-      this.report("error", { at: Date.now() });
+      const run = currentRun();
+      if (this.stopped || run?.signal.aborted) return;
+      run?.schedule?.save(this.options.syncModeName, null);
       if (error instanceof SpotifyRateLimitError) {
         this.nextAllowedSyncAtEpochMs = Date.now() + error.retryAfterSeconds * 1000;
         this.logger.warn(
@@ -259,6 +320,7 @@ export class AutoPlaylistsSyncService {
       } else {
         this.logger.warn(t("syncFailed", this.options.syncModeName, (error as Error).message));
       }
+      this.report("error", { at: Date.now() });
     } finally {
       this.currentResolveContext = null;
       this.running = false;
@@ -281,7 +343,7 @@ export class AutoPlaylistsSyncService {
         }
       }
 
-      const existing = await this.spotifyClient.findPlaylistByName(definition.playlistName);
+      const existing = await this.spotifyClient.findPlaylistByName(definition.playlistName, false);
       if (existing) {
         await this.rememberPlaylistId(definition.key, existing.id);
         continue;
@@ -425,7 +487,7 @@ export class AutoPlaylistsSyncService {
     definition: AutoPlaylistDefinition,
     unavailablePlaylistId: string,
   ): Promise<string | null> {
-    const existing = await this.spotifyClient.findPlaylistByName(definition.playlistName);
+    const existing = await this.spotifyClient.findPlaylistByName(definition.playlistName, false);
     if (existing && existing.id !== unavailablePlaylistId) {
       await this.rememberPlaylistId(definition.key, existing.id);
       return existing.id;

@@ -65,21 +65,22 @@ export async function reload() {
   }
 }
 
-export async function command(action: "save" | "start" | "stop") {
+export async function command(action: "save" | "start" | "stop" | "sync", mode?: string) {
   if (busy.value || (action === "save" && invalidInterval.value)) return false;
   busy.value = true;
   notice.value = "";
   try {
     const response = await fetch("/api/" + action, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(action === "save" ? { revision: saved.value?.revision, values: changes.value } : {}),
+      body: JSON.stringify(action === "save" ? { revision: saved.value?.revision, values: changes.value } : { mode }),
     });
     const data = await response.json();
     if (!response.ok) {
-      errors.value = data.fields ?? {};
+      if (action !== "sync") errors.value = data.fields ?? {};
       notice.value = data.error || "Команда не выполнена";
       return false;
     }
+    if (action === "sync") return true; // Queue updates arrive through the status stream.
     status.value = data.status;
     if (action === "save") {
       saved.value = data.settings;
