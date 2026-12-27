@@ -54,7 +54,13 @@ const syncState = computed(() => {
   }
   return syncStates[s.phase];
 });
-const auth = computed(() => new URL("/", saved.value?.values.SPOTIFY_REDIRECT_URI || location.origin).href);
+const auth = computed(() => {
+  const redirect = new URL(saved.value?.values.SPOTIFY_REDIRECT_URI || location.origin);
+  if (redirect.protocol === "https:" && redirect.origin === location.origin && redirect.pathname === "/callback") {
+    return "/api/spotify/login";
+  }
+  return new URL("/", redirect).href;
+});
 const success = ref(false);
 const issues = computed(() => Object.keys(errors.value));
 const missing = computed(() => Object.keys(saved.value?.errors ?? {}).length > 0);
@@ -130,7 +136,7 @@ useStream();
         </header>
         <UAlert v-if="!online" title="Ожидаем подключения к Mustash" description="Показаны последние полученные данные." color="warning" variant="subtle" />
         <UAlert v-if="status?.phase === 'authorizing'" title="Разрешите Mustash доступ к Spotify" description="В течение двух минут откройте ссылку и подтвердите вход. Затем вернитесь в эту вкладку." variant="soft">
-          <template #actions><UButton :href="auth" target="_blank" rel="noopener noreferrer" label="Войти в Spotify" trailing-icon="i-lucide-external-link" /></template>
+          <template #actions><UButton :href="auth" external target="_blank" rel="noopener noreferrer" label="Войти в Spotify" trailing-icon="i-lucide-external-link" /></template>
         </UAlert>
         <UAlert v-if="status?.error && !status.catalogOnly && !blocked" title="Не удалось запустить обработку" :description="status.error" color="error" variant="subtle" />
         <UAlert v-if="notice" :title="notice" :description="issues.join(', ')" color="error" variant="subtle" />

@@ -29,6 +29,7 @@ function stopped(blockedUntil: number, connections: Connections): Status {
 }
 
 export class Controller {
+  panelOAuth: Run["panelOAuth"];
   readonly events = new EventEmitter();
   readonly journal: Entry[] = [];
   status: Status;
@@ -325,6 +326,7 @@ export class Controller {
     };
     let nextProxyCheck = 0;
     const run: Run = {
+      ...(this.panelOAuth && { panelOAuth: this.panelOAuth }),
       syncGroups: new Map(),
       ...(backup && { backup }),
       config, log, interactive, status, signal: abort.signal, stateFile: this.settings.stateFile,

@@ -51,6 +51,7 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
   if (publicOrigin && (!auth || !publicOrigin.startsWith("https://") || new URL(publicOrigin).origin !== publicOrigin)) {
     throw new Error("Для MUSTASH_PUBLIC_ORIGIN нужны авторизация и адрес HTTPS без пути.");
   }
+  if (publicOrigin) controller.panelOAuth = { origin: publicOrigin };
   return createServer(async (req, res) => {
     const reply = (code: number, body: unknown) => {
       res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
@@ -67,6 +68,11 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
     const landing = req.method === "GET" && (path === "/" || path === "/index.html");
     const validHost = publicOrigin ? "https://" + host === publicOrigin
       : host === "127.0.0.1:" + address || host === "localhost:" + address;
+    // The Spotify redirect arrives without the admin cookie. Its one-time state is checked by AuthManager.
+    const pending = controller.panelOAuth?.pending;
+    if (validHost && publicOrigin && pending && req.method === "GET" && path === "/callback") {
+      return pending.callback(req, res);
+    }
     if (!validHost || (origin && origin !== (publicOrigin || "http://" + host))
       || (!landing && req.headers["sec-fetch-site"] === "cross-site")) {
       return reply(403, { error: "Доступ запрещён" });
@@ -81,6 +87,12 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
         return reply(401, { error: "Войдите в Mustash." });
       }
       if (req.method === "GET") {
+        if (path === "/api/spotify/login" && session) {
+          const target = controller.panelOAuth?.pending?.authorizeUrl;
+          if (!target) return reply(404, {});
+          res.writeHead(302, { Location: target });
+          return res.end();
+        }
         if (path === "/api/settings") return reply(200, controller.settings.view());
         if (path === "/api/status") return reply(200, controller.status);
         if (path === "/api/events") {

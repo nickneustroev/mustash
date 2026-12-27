@@ -107,13 +107,32 @@ export class AuthManager {
     const host = redirectUrl.hostname;
     const listenHost = isLoopbackHost(host) && process.env.MUSTASH_CONTAINER !== "true" ? "127.0.0.1" : "0.0.0.0";
     const callbackPath = redirectUrl.pathname;
+    const panel = run?.panelOAuth?.origin === redirectUrl.origin && callbackPath === "/callback"
+      ? run.panelOAuth : undefined;
 
     return new Promise((resolve, reject) => {
-      const server = http.createServer((req, res) => {
+      let server: http.Server | undefined;
+      const cleanup = () => {
+        clearTimeout(timeout);
+        run?.signal.removeEventListener("abort", cancel);
+        if (panel) delete panel.pending;
+        server?.close();
+      };
+      const cancel = () => {
+        cleanup();
+        reject(new Error("Authorization cancelled."));
+      };
+      const timeout = setTimeout(() => {
+        cleanup();
+        reject(new Error("Authorization timeout after 120s. Confirm redirect URI and login flow."));
+      }, 120000).unref();
+      run?.signal.addEventListener("abort", cancel, { once: true });
+
+      const callback: http.RequestListener = (req, res) => {
         res.setHeader("Referrer-Policy", "no-referrer");
         res.setHeader("Cache-Control", "no-store");
         const reqUrl = req.url ? URL.parse(req.url, this.cfg.spotifyRedirectUri) : null;
-        if (reqUrl?.pathname === "/" && !reqUrl.search) {
+        if (!panel && reqUrl?.pathname === "/" && !reqUrl.search) {
           res.writeHead(302, { Location: authorizeUrl });
           res.end();
           return;
@@ -134,10 +153,10 @@ export class AuthManager {
           res.end("Invalid authorization state.");
           return;
         }
+        cleanup();
         if (err) {
           res.writeHead(400);
           res.end("Authorization declined.");
-          server.close();
           reject(new Error("Spotify authorization declined."));
           return;
         }
@@ -145,23 +164,27 @@ export class AuthManager {
         if (!code) {
           res.writeHead(400);
           res.end("Missing code parameter.");
-          server.close();
           reject(new Error("Authorization callback missing code parameter."));
           return;
         }
 
         res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Code received. Return to Mustash to check the connection.");
-        server.close();
         resolve({ code, returnedState });
-      });
-
-      server.on("error", (err) => reject(err));
-      const cancel = () => {
-        server.close();
-        reject(new Error("Authorization cancelled."));
       };
-      run?.signal.addEventListener("abort", cancel, { once: true });
+
+      if (panel) {
+        panel.pending = { authorizeUrl, callback };
+        progress({ phase: "authorizing" });
+        this.log.info(t("authorizationEntrypoint", panel.origin + "/api/spotify/login"));
+        return;
+      }
+
+      server = http.createServer(callback);
+      server.once("error", err => {
+        cleanup();
+        reject(err);
+      });
       server.listen(port, listenHost, () => {
         progress({ phase: "authorizing" });
         if (isLoopbackHost(host) && (!run || run.interactive)) {
@@ -174,20 +197,6 @@ export class AuthManager {
         this.log.info(t("authorizationEntrypoint", new URL("/", this.cfg.spotifyRedirectUri).toString()));
       });
 
-      const timeout = setTimeout(() => {
-        server.close();
-        reject(
-          new Error(
-            "Authorization timeout after 120s. Confirm redirect URI and login flow.",
-          ),
-        );
-      }, 120000).unref();
-      const cleanup = () => {
-        clearTimeout(timeout);
-        run?.signal.removeEventListener("abort", cancel);
-      };
-      server.once("close", cleanup);
-      server.once("error", cleanup);
     });
   }
 

@@ -1,10 +1,10 @@
 import "reflect-metadata";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import type { Server } from "node:http";
+import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Controller } from "../src/control/controller.js";
 import { panel } from "../src/control/server.js";
 import { Settings } from "../src/control/settings.js";
@@ -179,4 +179,60 @@ it("rejects foreign login requests and forged cookies", async () => {
   });
   expect(response.status).toBe(403);
   expect((await get("status", "mustash_admin=invalid")).status).toBe(401);
+});
+
+it("routes a single-use Spotify callback on the public panel domain without exposing the login URL", async () => {
+  const publicOrigin = "https://panel.example";
+  const config = {
+    ...env, MUSTASH_PUBLIC_ORIGIN: publicOrigin, SPOTIFY_REDIRECT_URI: publicOrigin + "/callback",
+    SPOTIFY_CLIENT_ID: "test-id", SPOTIFY_CLIENT_SECRET: "test-secret", SPOTIFY_MIN_REQUEST_GAP_MS: "0",
+  };
+  const network = vi.fn<typeof fetch>(async url => {
+    switch (new URL(String(url)).pathname) {
+      case "/api/token": return Response.json({ access_token: "mock", refresh_token: "refresh", expires_in: 3600 });
+      case "/v1/me": return Response.json({ id: "mock-user" });
+      case "/v1/me/playlists": return Response.json({ items: [], next: null });
+      default: throw new Error("Unexpected network request");
+    }
+  });
+  const controller = new Controller(new Settings(join(directory, "mustash.json"), config, 3030), network);
+  const server = panel(controller, directory, envPath, config);
+  active = { server, controller };
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const port = (server.address() as AddressInfo).port;
+  const send = (path: string, headers: Record<string, string> = {}, body?: string) =>
+    new Promise<{ status: number; location?: string; cookie?: string }>((resolve, reject) => {
+      const req = request({
+        host: "127.0.0.1", port, path, method: body ? "POST" : "GET",
+        headers: { Host: "panel.example", ...headers },
+      }, res => {
+        res.resume();
+        resolve({ status: res.statusCode!, location: res.headers.location!, cookie: res.headers["set-cookie"]?.[0]?.split(";")[0]! });
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  const loginResponse = await send("/api/auth/login", { Origin: publicOrigin, "Content-Type": "application/json" }, JSON.stringify(credentials));
+  expect(loginResponse.status).toBe(200);
+  const local = { Cookie: loginResponse.cookie! };
+  const cross = { "Sec-Fetch-Site": "cross-site" };
+  const route = "/api/spotify/login";
+  expect((await send(route, local)).status).toBe(404);
+  const catalog = controller.playlists(true);
+  await vi.waitFor(() => expect(controller.status.phase).toBe("authorizing"));
+  expect((await send(route)).status).toBe(401);
+  expect((await send(route, { ...local, ...cross })).status).toBe(403);
+  const redirect = await send(route, local);
+  expect(redirect.status).toBe(302);
+  const target = new URL(redirect.location!);
+  expect(target.searchParams.get("redirect_uri")).toBe(config.SPOTIFY_REDIRECT_URI);
+  const callback = "/callback?code=test&state=" + target.searchParams.get("state");
+  expect((await send(callback, { ...cross, Host: "invalid.example" })).status).toBe(403);
+  expect((await send(callback + "invalid", cross)).status).toBe(400);
+  expect(network).not.toHaveBeenCalled();
+  expect((await send(callback, cross)).status).toBe(200);
+  expect((await send(callback, cross)).status).toBe(403);
+  expect(await catalog).toEqual([]);
+  expect((await send(route, local)).status).toBe(404);
 });

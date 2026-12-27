@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { RequestListener } from "node:http";
 import type { BackupProgress } from "../shared/backup.js";
 import type { AppConfig } from "./config.js";
 import type { SyncSchedule } from "../runtime/sync-schedule.js";
@@ -40,6 +41,7 @@ export interface Status {
 }
 
 export interface Run {
+  panelOAuth?: { origin: string; pending?: { authorizeUrl: string; callback: RequestListener } };
   spotifyUserId?: string;
   schedule?: SyncSchedule;
   syncGroups?: Map<string, () => boolean>;
