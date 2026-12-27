@@ -1,8 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
-import { verify } from "argon2";
 import { getIronSession } from "iron-session";
 import { RateLimiterMemory, RateLimiterRes } from "rate-limiter-flexible";
 import { z } from "zod";
@@ -14,35 +13,37 @@ interface Session { version?: string; expiresAt?: number }
 export function adminAuth(env: NodeJS.ProcessEnv, stateFile: string) {
   const enabled = env.MUSTASH_AUTH_ENABLED;
   const login = env.MUSTASH_AUTH_LOGIN?.trim();
-  const hash = env.MUSTASH_AUTH_PASSWORD_HASH;
-  const secret = env.MUSTASH_SESSION_SECRET;
-  if (enabled === "false" || (!enabled && !login && !hash && !secret)) return null;
-  if (enabled !== "true" || !login || login.length > 128 || !secret || secret.trim().length < 32 ||
-      !hash || !/^\$argon2id\$v=19\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+$/.test(hash)) {
-    throw new Error("Проверьте MUSTASH_AUTH_ENABLED, MUSTASH_AUTH_LOGIN, MUSTASH_AUTH_PASSWORD_HASH и MUSTASH_SESSION_SECRET.");
+  const password = env.MUSTASH_AUTH_PASSWORD;
+  if (enabled === "false" || (!enabled && !login && !password)) return null;
+  if (enabled !== "true" || !login || login.length > 128 || !password?.trim() || password.length < 12 || password.length > 1024) {
+    throw new Error("Проверьте MUSTASH_AUTH_ENABLED, MUSTASH_AUTH_LOGIN и MUSTASH_AUTH_PASSWORD (12–1024 символа).");
+  }
+  const digest = (name: string, value: string) => createHash("sha256").update(JSON.stringify([name, value])).digest();
+  const expected = digest(login, password);
+  const limiter = new RateLimiterMemory({ points: 5, duration: 900, blockDuration: 900 });
+  const versionFile = join(dirname(stateFile), "admin-session-version");
+  const streams = new Set<ServerResponse>();
+  function rotate() {
+    const secret = randomBytes(32).toString("hex");
+    mkdirSync(dirname(versionFile), { recursive: true });
+    writeFileSync(versionFile + ".tmp", secret, { mode: 0o600 });
+    renameSync(versionFile + ".tmp", versionFile);
+    return secret;
+  }
+  let secret: string;
+  try {
+    secret = readFileSync(versionFile, "utf8");
+    if (!/^[a-f0-9]{64}$/.test(secret)) secret = rotate();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    secret = rotate();
   }
   const options = {
     cookieName: "mustash_admin", password: secret, ttl,
     cookieOptions: { httpOnly: true, sameSite: "strict" as const, path: "/api", secure: !!env.MUSTASH_PUBLIC_ORIGIN },
   };
-  const limiter = new RateLimiterMemory({ points: 5, duration: 900, blockDuration: 900 });
-  const versionFile = join(dirname(stateFile), "admin-session-version");
-  const streams = new Set<ServerResponse>();
-  const fingerprint = (nonce: string) => createHash("sha256").update(JSON.stringify([login, hash, nonce])).digest("hex");
-  function rotate() {
-    const nonce = randomUUID();
-    mkdirSync(dirname(versionFile), { recursive: true });
-    writeFileSync(versionFile + ".tmp", nonce, { mode: 0o600 });
-    renameSync(versionFile + ".tmp", versionFile);
-    return fingerprint(nonce);
-  }
-  let version: string;
-  try {
-    version = fingerprint(readFileSync(versionFile, "utf8"));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    version = rotate();
-  }
+  const fingerprint = () => createHmac("sha256", options.password).update(expected).digest("hex");
+  let version = fingerprint();
   function disconnect(res: ServerResponse) {
     streams.delete(res);
     res.end("event: logout\ndata: {}\n\n");
@@ -62,7 +63,7 @@ export function adminAuth(env: NodeJS.ProcessEnv, stateFile: string) {
         return { status: 429, body: { error: "Слишком много попыток входа. Попробуйте позже." } };
       }
       const input = credentials.safeParse(payload);
-      if (!input.success || !await verify(hash, input.data.password) || input.data.login !== login) {
+      if (!input.success || !timingSafeEqual(expected, digest(input.data.login, input.data.password))) {
         return { status: 401, body: { error: "Неверный логин или пароль." } };
       }
       await limiter.delete(ip);
@@ -73,7 +74,8 @@ export function adminAuth(env: NodeJS.ProcessEnv, stateFile: string) {
       return { status: 200, body: { enabled: true, authenticated: true, expiresAt: session.expiresAt } };
     },
     logout() {
-      version = rotate();
+      options.password = rotate();
+      version = fingerprint();
       for (const stream of streams) disconnect(stream);
     },
     watch(res: ServerResponse, session: Session) {

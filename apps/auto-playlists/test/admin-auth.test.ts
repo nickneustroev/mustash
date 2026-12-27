@@ -1,12 +1,10 @@
 import "reflect-metadata";
-import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { hash } from "argon2";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { Controller } from "../src/control/controller.js";
 import { panel } from "../src/control/server.js";
 import { Settings } from "../src/control/settings.js";
@@ -15,17 +13,13 @@ const credentials = { login: "test-panel-owner", password: "local-test-password"
 const env: NodeJS.ProcessEnv = {
   MUSTASH_AUTH_ENABLED: "true",
   MUSTASH_AUTH_LOGIN: credentials.login,
-  MUSTASH_SESSION_SECRET: randomBytes(32).toString("hex"),
+  MUSTASH_AUTH_PASSWORD: credentials.password,
   APP_LOCALE: "EN",
 };
 let directory: string;
 let envPath: string;
 let origin: string;
 let active: { server: Server; controller: Controller } | undefined;
-
-beforeAll(async () => {
-  env.MUSTASH_AUTH_PASSWORD_HASH = await hash(credentials.password);
-});
 
 beforeEach(async () => {
   await mkdir("temp", { recursive: true });
@@ -88,10 +82,15 @@ async function login(password = credentials.password) {
   return cookie.split(";")[0]!;
 }
 
-it("refuses to construct an enabled panel without valid credentials and a session secret", async () => {
+it("refuses to construct an enabled panel without valid credentials", async () => {
   const controller = createController(env);
   try {
-    for (const invalid of [{ MUSTASH_AUTH_LOGIN: "" }, { MUSTASH_AUTH_PASSWORD_HASH: "invalid" }, { MUSTASH_SESSION_SECRET: "short" }]) {
+    for (const invalid of [
+      { MUSTASH_AUTH_LOGIN: "" },
+      { MUSTASH_AUTH_PASSWORD: "" },
+      { MUSTASH_AUTH_PASSWORD: "x".repeat(11) },
+      { MUSTASH_AUTH_PASSWORD: "x".repeat(1025) },
+    ]) {
       expect(() => panel(controller, directory, envPath, { ...env, ...invalid })).toThrow();
     }
   } finally { await controller.shutdown(); }
@@ -113,7 +112,7 @@ it("protects the API including streams and keeps panel credentials out of the au
   const view = await response.json();
   expect(view.file).toContain("APP_LOCALE='EN'");
   expect(view.variables.APP_LOCALE).toBe("EN");
-  for (const value of [credentials.login, env.MUSTASH_AUTH_PASSWORD_HASH!, env.MUSTASH_SESSION_SECRET!, "private-multiline-value"]) {
+  for (const value of [credentials.login, credentials.password, "private-multiline-value"]) {
     expect(JSON.stringify(view)).not.toContain(value);
   }
 });
@@ -140,8 +139,9 @@ it("invalidates old sessions after a password change", async () => {
   await start();
   const cookie = await login();
   const replacement = "replacement-panel-password";
-  await start({ ...env, MUSTASH_AUTH_PASSWORD_HASH: await hash(replacement) });
+  await start({ ...env, MUSTASH_AUTH_PASSWORD: replacement });
   expect((await get("status", cookie)).status).toBe(401);
+  expect((await post("auth/login", credentials)).status).toBe(401);
   expect((await get("status", await login(replacement))).status).toBe(200);
 });
 
