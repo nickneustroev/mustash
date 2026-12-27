@@ -99,7 +99,7 @@ it("refuses to construct an enabled panel without valid credentials", async () =
 it("protects the API including streams and keeps panel credentials out of the authenticated ENV view", async () => {
   await start();
   expect(await (await get("auth/session")).json()).toMatchObject({ enabled: true, authenticated: false });
-  for (const path of ["settings", "status", "events", "backups", "backups/example/download"]) {
+  for (const path of ["settings", "status", "events", "spotify/stats", "backups", "backups/example/download"]) {
     expect((await get(path)).status).toBe(401);
   }
   for (const path of ["env", "connection", "save", "start", "stop", "sync", "playlists", "backups/start"]) {
@@ -107,6 +107,7 @@ it("protects the API including streams and keeps panel credentials out of the au
   }
   const cookie = await login();
   expect((await get("settings", cookie)).status).toBe(200);
+  expect(await (await get("spotify/stats", cookie)).json()).toMatchObject({ day: 0, hour: 0, operations: [] });
   const response = await post("env", {}, cookie);
   expect(response.status).toBe(200);
   const view = await response.json();

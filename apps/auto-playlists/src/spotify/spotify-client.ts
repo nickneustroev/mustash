@@ -510,8 +510,13 @@ export class SpotifyClient {
     }
 
     if (response.status === 429) {
-      const { seconds: retryAfterSeconds, until } = recordRateLimit(response);
+      const { seconds: retryAfterSeconds, until, limit } = await recordRateLimit(response);
       this.rateLimitedUntilEpochMs = Math.max(this.rateLimitedUntilEpochMs, until);
+
+      if (limit.kind === "quota") {
+        this.log.warn(t("spotifyQuotaExceeded", new Date(until).toISOString()));
+        throw new SpotifyRateLimitError(retryAfterSeconds);
+      }
 
       if (retryAfterSeconds >= SpotifyClient.LONG_RATE_LIMIT_WARN_THRESHOLD_SECONDS) {
         const resumeAtIso = new Date(Date.now() + retryAfterSeconds * 1000).toISOString();
@@ -555,7 +560,7 @@ export class SpotifyClient {
         this.log.warn(t("spotifyGeoBlockNoProxy"));
       }
 
-      const message = buildSpotifyApiErrorMessage(requestDescription, response.status, payload);
+      const message = `Spotify API error during ${requestDescription} (${response.status})`;
       if (response.status === 403 || response.status === 401) throw new SpotifyAccessError(message);
       throw new Error(message);
     }
@@ -783,14 +788,6 @@ function describeRequest(method: string | undefined, url: string): string {
   } catch {
     return `${normalizedMethod} ${url}`;
   }
-}
-
-function buildSpotifyApiErrorMessage(
-  requestDescription: string,
-  status: number,
-  payload: string,
-): string {
-  return `Spotify API error during ${requestDescription} (${status}): ${payload}`;
 }
 
 function buildSpotifyTransportErrorMessage(

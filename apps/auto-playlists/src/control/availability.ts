@@ -42,8 +42,11 @@ async function spotify(address: string, network: typeof fetch, signal: AbortSign
     const options: RequestInit = { method: "GET", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) };
     if (dispatcher) Object.assign(options, { dispatcher });
     const response = await network(endpoint.href, options);
+    if (response.status === 429) {
+      const { until, limit } = await recordRateLimit(response);
+      return { limitedUntil: until, limit };
+    }
     void response.body?.cancel().catch(() => undefined);
-    if (response.status === 429) return { limitedUntil: recordRateLimit(response).until };
     // A pre-login 401 confirms API reachability only. OAuth runs on explicit start.
     return { limitedUntil: 0, reachable: response.ok || response.status === 401 };
   } finally {

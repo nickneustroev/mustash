@@ -79,7 +79,7 @@ describe("AuthManager", () => {
     const manager = new AuthManager(cfg, tokenStore, logger, fetchImpl as unknown as typeof fetch);
 
     await expect(manager.initialize()).rejects.toThrow(
-      'Token refresh failed (400): {"error":"invalid_client"}',
+      "Token refresh failed (HTTP 400).",
     );
     expect(tokenStore.saveTokens).not.toHaveBeenCalled();
   });
@@ -105,7 +105,7 @@ describe("AuthManager", () => {
     const manager = new AuthManager(cfg, tokenStore, logger, fetchImpl as unknown as typeof fetch);
 
     await expect(manager.initialize()).rejects.toThrow(
-      'Не удалось обновить токен Spotify (400): {"error":"invalid_client","error_description":"Invalid client"}',
+      "Не удалось обновить токен Spotify (HTTP 400).",
     );
   });
 });

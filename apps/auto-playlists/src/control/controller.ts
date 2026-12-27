@@ -5,6 +5,8 @@ import { BackupStore } from "./backup-store.js";
 import type { BackupProgress } from "../shared/backup.js";
 import { createDiagnosticLog } from "../core/diagnostic-log.js";
 import { NetworkDiagnostics } from "../core/network-diagnostics.js";
+import { SpotifyStats } from "../core/spotify-stats.js";
+import type { SpotifyLimit, SpotifyStatsSnapshot } from "../shared/spotify-stats.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { INestApplicationContext } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -24,8 +26,9 @@ import { checks } from "./availability.js";
 
 type Entry = { level: keyof Logger; time: number; message: string };
 
-function stopped(blockedUntil: number, connections: Connections): Status {
-  return { phase: "stopped", authenticated: false, transport: null, database: false, cycles: {}, blockedUntil, connections };
+function stopped(settings: Settings, connections: Connections): Status {
+  return { phase: "stopped", authenticated: false, transport: null, database: false, cycles: {}, connections,
+    blockedUntil: settings.blockedUntil, ...(settings.lastLimit && { limitKind: settings.lastLimit.kind }) };
 }
 
 export class Controller {
@@ -48,17 +51,20 @@ export class Controller {
   private databaseCheck = 0;
   private readonly diagnostic: ReturnType<typeof createDiagnosticLog>;
   private readonly diagnostics: NetworkDiagnostics;
+  private readonly stats: SpotifyStats;
   private readonly network: typeof fetch;
   private readonly availabilityFetch: typeof fetch;
 
   // Use the same Undici release for fetch and ProxyAgent, including token requests.
   constructor(readonly settings: Settings, network = undiciFetch as unknown as typeof fetch,
     private readonly probes = checks, readonly backups = new BackupStore(resolve("backups"))) {
-    this.diagnostic = createDiagnosticLog(dirname(settings.stateFile));
-    this.diagnostics = new NetworkDiagnostics(this.diagnostic, () => settings.detailedDiagnostics);
+    const directory = dirname(settings.stateFile);
+    this.diagnostic = createDiagnosticLog(directory);
+    this.stats = new SpotifyStats(directory);
+    this.diagnostics = new NetworkDiagnostics(this.diagnostic, () => settings.detailedDiagnostics, this.stats);
     this.network = this.diagnostics.wrap(network);
     this.availabilityFetch = this.diagnostics.wrap(network, true);
-    this.status = stopped(settings.blockedUntil, {
+    this.status = stopped(settings, {
       database: settings.databaseUrl ? "checking" : "absent",
       proxy: settings.proxyUrl ? "checking" : "absent",
       proxyRequired: settings.proxyRequired, spotify: "unknown",
@@ -66,6 +72,22 @@ export class Controller {
   }
 
   private notify = () => { this.events.emit("status", this.status); };
+
+  spotifyStats(): SpotifyStatsSnapshot {
+    const { lastLimit } = this.settings;
+    return { ...this.stats.snapshot(), ...(lastLimit && { lastLimit }) };
+  }
+
+  private blockSpotify(status: Status, until: number, limit?: SpotifyLimit) {
+    status.blockedUntil = until;
+    status.limitKind = limit?.kind ?? "unknown";
+    for (const cycle of Object.values(status.cycles)) {
+      if (cycle.nextAt && cycle.nextAt < until) cycle.nextAt = until;
+    }
+    try { this.settings.block(until, limit); }
+    catch { this.log("error", "Не удалось сохранить срок ограничения Spotify"); }
+    this.notify();
+  }
 
   private async checkDatabase() {
     const id = ++this.databaseCheck;
@@ -125,12 +147,9 @@ export class Controller {
     if (signal.aborted) return;
     if (result?.limitedUntil) {
       state.spotify = "unknown";
-      this.status.blockedUntil = result.limitedUntil;
-      try { this.settings.block(result.limitedUntil); }
-      catch { this.log("error", "Не удалось сохранить срок ограничения Spotify"); }
-    } else {
-      state.spotify = !result ? "no-response" : result.reachable ? "reachable" : "unavailable";
+      return this.blockSpotify(this.status, result.limitedUntil, result.limit);
     }
+    state.spotify = !result ? "no-response" : result.reachable ? "reachable" : "unavailable";
     this.notify();
   }
 
@@ -305,7 +324,7 @@ export class Controller {
     if (connections.spotify === "checking") {
       void this.checkNetwork(true);
     }
-    this.status = { ...stopped(this.settings.blockedUntil, connections), phase: "starting", catalogOnly };
+    this.status = { ...stopped(this.settings, connections), phase: "starting", catalogOnly };
     const status = this.status;
     const sensitive = [config.spotifyClientSecret, config.databaseUrl, config.spotifyProxyUrl];
     for (const address of [config.databaseUrl, config.spotifyProxyUrl]) {
@@ -338,14 +357,7 @@ export class Controller {
         connectionProgress({ proxy: "checking" });
         void this.probeProxy(config.spotifyProxyUrl, this.checkingNetwork?.signal ?? abort.signal);
       },
-      blocked: until => {
-        status.blockedUntil = until;
-        for (const cycle of Object.values(status.cycles)) {
-          if (cycle.nextAt && cycle.nextAt < until) cycle.nextAt = until;
-        }
-        this.notify();
-        this.settings.block(until);
-      },
+      blocked: (until, limit) => this.blockSpotify(status, until, limit),
       fetch: this.network,
     };
     this.notify();
@@ -414,7 +426,7 @@ export class Controller {
     this.closing = true;
     clearTimeout(this.proxyRetry);
     this.checkingNetwork?.abort();
-    return this.stop();
+    return this.stop().finally(() => this.stats.flush());
   }
 
   stop() {
@@ -435,7 +447,7 @@ export class Controller {
       this.closeContext = undefined;
       this.active = undefined;
     }
-    this.status = stopped(this.settings.blockedUntil, this.status.connections);
+    this.status = stopped(this.settings, this.status.connections);
     this.notify();
   }
 }

@@ -218,9 +218,9 @@ export class AuthManager {
     });
 
     if (!response.ok) {
-      if (response.status === 429) throw new SpotifyRateLimitError(recordRateLimit(response).seconds);
-      const payload = await response.text();
-      throw new Error(t("spotifyTokenExchangeFailed", response.status, payload));
+      if (response.status === 429) throw new SpotifyRateLimitError((await recordRateLimit(response)).seconds);
+      void response.body?.cancel().catch(() => undefined);
+      throw new Error(t("spotifyTokenExchangeFailed", response.status));
     }
 
     const data = (await response.json()) as SpotifyTokenResponse;
@@ -255,9 +255,9 @@ export class AuthManager {
 
     const response = await withSpotifyAttempts(() => recoverSpotify(request, this.log));
     if (!response.ok) {
-      if (response.status === 429) throw new SpotifyRateLimitError(recordRateLimit(response).seconds);
-      const payload = await response.text();
-      const message = t("spotifyTokenRefreshFailed", response.status, payload);
+      if (response.status === 429) throw new SpotifyRateLimitError((await recordRateLimit(response)).seconds);
+      void response.body?.cancel().catch(() => undefined);
+      const message = t("spotifyTokenRefreshFailed", response.status);
       if ([400, 401, 403].includes(response.status)) throw new SpotifyAccessError(message);
       throw new Error(message);
     }

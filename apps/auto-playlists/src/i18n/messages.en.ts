@@ -11,6 +11,7 @@ export const messages = {
   trackMonitoringDisabled: "Track monitoring is disabled (TRACK_MONITORING_ENABLED=false).",
   spotifyRateLimitedBackingOff: (delayMs: number) =>
     `Spotify rate limited requests. Backing off for ${delayMs}ms before next poll.`,
+  spotifyQuotaExceeded: (resumeAtIso: string) => `Spotify quota exceeded. Requests are paused until ${resumeAtIso}.`,
   spotifyRateLimitLongBan: (retryAfterSeconds: number, resumeAtIso: string) =>
     `Spotify rate limit hit with a long Retry-After (${retryAfterSeconds}s). Requests are paused until ${resumeAtIso}.`,
   spotifyTransportRetry: (request: string, attempt: number, message: string) =>
@@ -95,10 +96,8 @@ export const messages = {
     `Waiting for OAuth callback on ${host}:${port} (${path}), redirect URI host: ${redirectHost}`,
   authorizationEntrypoint: (url: string) => `Authorization entrypoint: ${url}`,
   spotifyTokenExchangeSuccess: "Spotify token exchange completed successfully.",
-  spotifyTokenExchangeFailed: (status: number, payload: string) =>
-    `Token exchange failed (${status}): ${payload}`,
-  spotifyTokenRefreshFailed: (status: number, payload: string) =>
-    `Token refresh failed (${status}): ${payload}`,
+  spotifyTokenExchangeFailed: (status: number) => `Token exchange failed (HTTP ${status}).`,
+  spotifyTokenRefreshFailed: (status: number) => `Token refresh failed (HTTP ${status}).`,
   spotifyConnectionValidationMissingUserId:
     "Spotify responded, but did not return a user id.",
   spotifyProxyValidatedUsingProxy:

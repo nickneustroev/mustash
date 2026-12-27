@@ -11,6 +11,7 @@ import { apiRequest, endSession, session } from "./session";
 const SettingsPage = defineAsyncComponent(() => import("./SettingsPage.vue"));
 const EnvPage = defineAsyncComponent(() => import("./EnvPage.vue"));
 const BackupsPage = defineAsyncComponent(() => import("./BackupsPage.vue"));
+const RequestsPage = defineAsyncComponent(() => import("./RequestsPage.vue"));
 const menu = [
   { to:"/", label:"Обзор", icon:"i-lucide-layout-dashboard" },
   { to:"/connection", label:"Подключение", icon:"i-lucide-plug" },
@@ -18,6 +19,7 @@ const menu = [
   { to:"/backups", label:"Бэкапы", icon:"i-lucide-archive" },
   { to:"/settings", label:"Настройки", icon:"i-lucide-settings-2" },
   { to:"/journal", label:"Журнал", icon:"i-lucide-scroll-text" },
+  { to:"/requests", label:"Запросы", icon:"i-lucide-chart-no-axes-column" },
   { to:"/env", label:"ENV", icon:"i-lucide-file-key" },
 ].map(item => ({ ...item, exact: true }));
 const route = useRoute();
@@ -149,6 +151,7 @@ useStream();
           </UAlert>
           <Overview v-if="page.to === '/'" />
           <Journal v-else-if="page.to === '/journal'" />
+          <RequestsPage v-else-if="page.to === '/requests'" />
           <EnvPage v-else-if="page.to === '/env'" />
           <BackupsPage v-else-if="page.to === '/backups'" />
           <SettingsPage v-else :page="page.to.slice(1)" />

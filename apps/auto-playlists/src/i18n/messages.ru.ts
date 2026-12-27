@@ -11,6 +11,7 @@ export const messages = {
   trackMonitoringDisabled: "Мониторинг треков отключен (TRACK_MONITORING_ENABLED=false).",
   spotifyRateLimitedBackingOff: (delayMs: number) =>
     `Spotify ограничил частоту запросов. Откладывание на ${delayMs}мс перед следующим опросом.`,
+  spotifyQuotaExceeded: (resumeAtIso: string) => `Квота Spotify исчерпана. Запросы приостановлены до ${resumeAtIso}.`,
   spotifyRateLimitLongBan: (retryAfterSeconds: number, resumeAtIso: string) =>
     `Spotify ограничил запросы с долгим Retry-After (${retryAfterSeconds}с). Запросы приостановлены до ${resumeAtIso}.`,
   spotifyTransportRetry: (request: string, attempt: number, message: string) =>
@@ -97,10 +98,8 @@ export const messages = {
     `Ожидание OAuth callback на ${host}:${port} (${path}), хост redirect URI: ${redirectHost}`,
   authorizationEntrypoint: (url: string) => `Точка входа авторизации: ${url}`,
   spotifyTokenExchangeSuccess: "Обмен токена Spotify завершён успешно.",
-  spotifyTokenExchangeFailed: (status: number, payload: string) =>
-    `Не удалось обменять код Spotify на токен (${status}): ${payload}`,
-  spotifyTokenRefreshFailed: (status: number, payload: string) =>
-    `Не удалось обновить токен Spotify (${status}): ${payload}`,
+  spotifyTokenExchangeFailed: (status: number) => `Не удалось обменять код Spotify на токен (HTTP ${status}).`,
+  spotifyTokenRefreshFailed: (status: number) => `Не удалось обновить токен Spotify (HTTP ${status}).`,
   spotifyConnectionValidationMissingUserId:
     "Spotify ответил, но не вернул идентификатор пользователя.",
   spotifyProxyValidatedUsingProxy:

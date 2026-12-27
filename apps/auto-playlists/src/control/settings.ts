@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { configSchema, parseConfig } from "../core/config.js";
+import { spotifyLimitSchema, type SpotifyLimit } from "../shared/spotify-stats.js";
 
 export type Field = keyof typeof configSchema.shape;
 type Values = Partial<Record<Field, string>>;
@@ -12,6 +13,7 @@ const persisted = z.object({
   values: overrides,
   enabled: z.boolean().optional(),
   blockedUntil: z.number().default(0),
+  lastLimit: spotifyLimitSchema.optional().catch(undefined),
   revision: z.number().int().default(0),
 });
 export const changes = z.object({
@@ -65,6 +67,7 @@ export class Settings {
   get detailedDiagnostics() { return this.merged.NETWORK_DIAGNOSTICS === "true"; }
   get stateFile() { return join(dirname(this.file), "app-state.json"); }
   get blockedUntil() { return this.record.blockedUntil; }
+  get lastLimit() { return this.record.lastLimit; }
   // Only for the dedicated ENV view. Never include these in view(), logs or SSE.
   launchEnvironment() { return { ...this.base, ...this.launchFlags }; }
   private get merged() { return { ...this.base, ...this.record.values }; }
@@ -79,7 +82,12 @@ export class Settings {
   }
 
   setEnabled(enabled: boolean) { this.write({ enabled }); }
-  block(blockedUntil: number) { this.write({ blockedUntil }); }
+  block(blockedUntil: number, lastLimit?: SpotifyLimit) {
+    // Keep the pause in this process even when persisting it fails.
+    const pause = { blockedUntil, lastLimit };
+    Object.assign(this.record, pause);
+    this.write(pause);
+  }
 
   private errors(input: Values, forStart: boolean) {
     const errors: Values = {};

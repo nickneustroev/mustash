@@ -308,6 +308,37 @@ describe("Mustash panel", () => {
     expect(network.mock.calls[0]?.[1]?.dispatcher).toBeTruthy();
     expect(network.mock.calls[0]?.[1]?.headers).toBeUndefined();
     expect(new Settings(file, {}, 3030).blockedUntil).toBe(controller.status.blockedUntil);
+    expect(controller.spotifyStats()).toMatchObject({
+      hour: 1, day: 1, operations: [{ operation: "GET availability", hour: 1, day: 1 }],
+      lastLimit: { kind: "unknown", retryAfterSeconds: 100, until: settings.blockedUntil },
+    });
+  });
+
+  it("keeps quota details and request counts after restart with detailed logging off", async () => {
+    const network = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      error: { status: 429, message: "do-not-store", reason: "QUOTA_EXCEEDED" },
+    }, { status: 429, headers: { "Retry-After": "12338" } }));
+    controller = new Controller(new Settings(file, {}, 3030), network);
+    await controller.boot(true, false);
+    await vi.waitFor(() => expect(controller.status.limitKind).toBe("quota"));
+    await controller.shutdown();
+    const snapshot = controller.spotifyStats();
+    expect(snapshot).toMatchObject({
+      day: 1, hour: 1, storageError: false,
+      lastLimit: { operation: "GET availability", kind: "quota", retryAfterSeconds: 12338, until: controller.status.blockedUntil },
+    });
+    const logFile = join(dir, "network.jsonl");
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(logFile, "utf8"))).toMatchObject({
+      httpStatus: 429, reason: "QUOTA_EXCEEDED", limitKind: "quota", retryAfterSeconds: 12338,
+      blockedUntil: new Date(controller.status.blockedUntil).toISOString(),
+      usage: { day: 1, hour: 1, operations: [{ operation: "GET availability", day: 1, hour: 1 }] },
+    }));
+    for (const path of [file, logFile, join(dir, "spotify-requests.log")]) expect(readFileSync(path, "utf8")).not.toContain("do-not-store");
+    controller = new Controller(new Settings(file, {}, 3030), network);
+    await controller.boot(true, false);
+    expect(controller.status.limitKind).toBe("quota");
+    expect(controller.spotifyStats()).toEqual(snapshot);
+    expect(network).toHaveBeenCalledOnce();
   });
 
   it("checks only changed connections and discards stale results after removing their addresses", async () => {
@@ -372,10 +403,16 @@ describe("Mustash panel", () => {
     expect(controller.status.phase).toBe("stopped");
     expect(settings.enabled).toBeUndefined();
     expect(network).toHaveBeenCalledTimes(4);
+    const stats = await (await fetch(origin + "/api/spotify/stats")).json();
+    expect(stats).toMatchObject({ hour: 4, day: 4, operations: expect.arrayContaining([
+      { operation: "POST /api/token", hour: 1, day: 1 },
+      { operation: "GET /v1/me", hour: 1, day: 1 },
+      { operation: "GET /v1/me/playlists", hour: 2, day: 2 },
+    ]) });
     expect(network.mock.calls.every(([, options]) => options?.dispatcher)).toBe(true);
     network.mockImplementation(async url => String(url).includes("/api/token")
       ? Response.json({ access_token: "mock", refresh_token: "refresh", expires_in: 3600 })
-      : Response.json({}, { status: 429, headers: { "Retry-After": "1800" } }));
+      : Response.json({ error: { status: 429 } }, { status: 429, headers: { "Retry-After": "1800" } }));
     const limited = await post("playlists", { refresh: true });
     expect(limited.status).toBe(400);
     expect((await limited.json()).error).toBe("Не удалось загрузить плейлисты");
@@ -383,6 +420,10 @@ describe("Mustash panel", () => {
     expect(controller.status.phase).toBe("stopped");
     expect(controller.status.error).toBeUndefined();
     expect(controller.status.blockedUntil).toBe(settings.blockedUntil);
+    expect(controller.status.limitKind).toBe("rate");
+    expect(controller.spotifyStats()).toMatchObject({
+      hour: 6, day: 6, lastLimit: { operation: "GET /v1/me", kind: "rate", retryAfterSeconds: 1800 },
+    });
     expect(JSON.stringify(controller.journal)).not.toContain("Spotify rate limit reached");
     expect(await controller.playlists(false)).toEqual(items);
     expect((await post("playlists", { refresh: true })).status).toBe(400);

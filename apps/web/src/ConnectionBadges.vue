@@ -3,6 +3,12 @@ import { computed } from "vue";
 import { blocked, now, online, status } from "./model";
 
 const connections = computed(() => status.value?.connections);
+const limitLabels = {
+  quota: "квота исчерпана",
+  rate: "лимит частоты",
+  unknown: "лимит запросов",
+};
+const deadline = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "medium" });
 const retryLabel = computed(() => {
   const retryAt = status.value?.spotifyRetryAt;
   if (retryAt === undefined) return null;
@@ -41,7 +47,7 @@ const spotify = {
       <UBadge v-else variant="subtle" v-bind="proxy[connections.proxy]" />
     </template>
     <UBadge v-if="status && blocked" color="error" variant="subtle" role="status" class="max-w-full whitespace-normal sm:max-md:whitespace-nowrap lg:whitespace-nowrap">
-      Spotify API недоступен из-за лимитов до {{ new Date(status.blockedUntil).toLocaleString('ru-RU') }}
+      Spotify API · {{ limitLabels[status.limitKind ?? 'unknown'] }} до {{ deadline.format(status.blockedUntil) }}
     </UBadge>
     <UBadge v-else-if="online && retryLabel" color="error" variant="subtle" class="max-w-full whitespace-normal tabular-nums" :label="retryLabel" aria-live="off" />
     <UBadge v-else-if="connections?.proxyRequired && connections.proxy === 'unavailable' && online" variant="subtle" color="neutral">

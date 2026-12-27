@@ -4,8 +4,44 @@ import type { AddressInfo, Socket } from "node:net";
 import { Client, fetch as undiciFetch, ProxyAgent } from "undici";
 import { expect, it, vi } from "vitest";
 import { NetworkDiagnostics, withSpotifyAttempts } from "../src/core/network-diagnostics.js";
+import { recordRateLimit } from "../src/spotify/errors.js";
 
 const endpoint = "https://api.spotify.com/v1/me";
+
+it.each([
+  ['{"error":{"status":429,"reason":"QUOTA_EXCEEDED","message":"secret-text"}}', "quota"],
+  ['{"error":{"status":429,"message":"secret-text"}}', "rate"],
+  ['{"error":{"status":429,"reason":"secret-code"}}', "unknown"],
+  ['{"error":{"status":429,"message":"secret-text"', "unknown"],
+  ["secret-html", "unknown"],
+  [" ".repeat(17000) + '{"error":{"status":429}}', "unknown"],
+])("distinguishes a Spotify 429 without keeping its body (case %#)", async (body, kind) => {
+  const entries: unknown[] = [];
+  const network = new NetworkDiagnostics(entry => entries.push(entry)).wrap(async () =>
+    new Response(body, { status: 429, headers: { "Retry-After": "12338" } }));
+  const response = await network("https://api.spotify.com/v1/playlists/secret-id/items?token=secret-query");
+  expect(response.bodyUsed).toBe(false);
+  const { limit } = await recordRateLimit(response);
+  expect(limit).toMatchObject({ operation: "GET /v1/playlists/:id/items", kind, retryAfterSeconds: 12338 });
+  expect(entries).toMatchObject([{
+    operation: "/v1/playlists/:id/items", limitKind: kind, httpStatus: 429, retryAfterSeconds: 12338,
+    blockedUntil: new Date(limit.until).toISOString(),
+  }]);
+  expect(JSON.stringify({ entries, limit })).not.toContain("secret-");
+});
+
+it("keeps only known OAuth error codes and never stores the raw response or query", async () => {
+  const entries: unknown[] = [];
+  const diagnostics = new NetworkDiagnostics(entry => entries.push(entry));
+  for (const error of ["invalid_grant", "secret-error"]) {
+    const network = diagnostics.wrap(async () => Response.json({
+      error, error_description: "secret-description",
+    }, { status: 400 }));
+    await network("https://accounts.spotify.com/api/token?code=secret-code", { method: "POST" });
+  }
+  expect(entries).toMatchObject([{ errorCode: "invalid_grant" }, { httpStatus: 400 }]);
+  expect(JSON.stringify(entries)).not.toContain("secret-");
+});
 
 it("reports socket reuse and response waiting on a local server", async () => {
   const entries: unknown[] = [];

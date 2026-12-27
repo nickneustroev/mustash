@@ -95,6 +95,7 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
         }
         if (path === "/api/settings") return reply(200, controller.settings.view());
         if (path === "/api/status") return reply(200, controller.status);
+        if (path === "/api/spotify/stats") return reply(200, controller.spotifyStats());
         if (path === "/api/events") {
           if (session) auth?.watch(res, session);
           if (!res.writableEnded) subscribe(res, controller);

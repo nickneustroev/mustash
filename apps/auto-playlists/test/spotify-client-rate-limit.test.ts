@@ -108,6 +108,17 @@ describe("SpotifyClient rate limiting", () => {
     expect(counter.count).toBe(2);
   });
 
+  it("does not automatically repeat a request that exhausted the Spotify quota", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json(
+      { error: { status: 429, reason: "QUOTA_EXCEEDED" } },
+      { status: 429, headers: { "Retry-After": "7200" } },
+    ));
+    const client = createClient(fetchImpl);
+    await expect(client.getCurrentUserId()).rejects.toMatchObject({ retryAfterSeconds: 7200 });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("quota exceeded"));
+  });
+
   it("serializes concurrent requests and spaces them out", async () => {
     vi.useFakeTimers();
     const startedAt: number[] = [];

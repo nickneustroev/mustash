@@ -30,8 +30,8 @@ export async function recoverSpotify(
         if (response.ok) log.info("Соединение со Spotify восстановлено. Работа продолжена.");
         else log.info("Spotify снова отвечает. Сервер отклонил запрос (HTTP " + response.status + ").");
         if (probe === request) return response;
-        if (response.status === 429) recordRateLimit(response);
-        void response.body?.cancel().catch(() => undefined);
+        if (response.status === 429) await recordRateLimit(response);
+        else void response.body?.cancel().catch(() => undefined);
         throw new UnconfirmedWrite();
       }
       signal.throwIfAborted();

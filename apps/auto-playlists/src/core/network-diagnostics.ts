@@ -2,6 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { subscribe } from "node:diagnostics_channel";
 import { ProxyAgent } from "undici";
+import { spotifyEndpoint } from "../shared/spotify-stats.js";
+import { inspectSpotifyFailure } from "../spotify/errors.js";
+import type { SpotifyStats } from "./spotify-stats.js";
 
 const attempts = new AsyncLocalStorage<{ requestId: string; count: number }>();
 export function withSpotifyAttempts<T>(fn: () => T) {
@@ -64,18 +67,14 @@ function failure(error: unknown) {
   return { errorCode, httpStatus };
 }
 
-function endpoint(path: string) {
-  if (/^\/v1\/me(?:\/tracks|\/playlists|\/player\/currently-playing)?$/.test(path)) return path;
-  const playlist = /^\/v1\/playlists\/[^/]+(\/(?:items|tracks|images|followers))?$/.exec(path);
-  return playlist ? "/v1/playlists/:id" + (playlist[1] ?? "") : "/other";
-}
-
 export class NetworkDiagnostics {
   constructor(private readonly write: (entry: Record<string, unknown>) => void,
-    private readonly detailed: () => boolean = () => false) {}
+    private readonly detailed: () => boolean = () => false,
+    private readonly stats?: SpotifyStats) {}
 
   private async measure<T>(stage: string, fields: Record<string, unknown>, run: () => Promise<T>,
-    status: (value: T) => number, expected401 = false): Promise<T> {
+    status: (value: T) => number, expected401 = false,
+    inspect?: (value: T) => Promise<Record<string, unknown>>): Promise<T> {
     const trace = new Trace(stage);
     const time = new Date().toISOString();
     const finish = (result: Record<string, unknown>) => {
@@ -93,7 +92,11 @@ export class NetworkDiagnostics {
     }
     const httpStatus = status(value);
     const ok = httpStatus < 400 || (expected401 && httpStatus === 401);
-    if (!ok || this.detailed() || Number(fields.attempt) > 1) finish({ ok, httpStatus: httpStatus || undefined });
+    if (!ok || this.detailed() || Number(fields.attempt) > 1) {
+      const details = !ok && inspect ? await inspect(value) : {};
+      const usage = httpStatus === 429 ? this.stats?.snapshot() : undefined;
+      finish({ ok, httpStatus: httpStatus || undefined, ...details, ...(usage && { usage }) });
+    }
     return value;
   }
 
@@ -110,13 +113,16 @@ export class NetworkDiagnostics {
       const group = attempts.getStore();
       const attempt = group ? ++group.count : 1;
       const proxy = !!init && "dispatcher" in init && init.dispatcher instanceof ProxyAgent;
-      const method = init?.method?.toUpperCase() ?? "GET";
+      const rawMethod = (init?.method ?? (typeof input === "object" && "method" in input ? input.method : "GET")).toUpperCase();
+      const method = ["GET", "POST", "PUT", "DELETE", "PATCH"].includes(rawMethod) ? rawMethod : "other";
+      const operation = probe ? "availability" : oauth ? "/api/token" : spotifyEndpoint(url.pathname);
+      const name = method + " " + operation;
+      this.stats?.record(name);
       return this.measure(proxy ? "proxyConnect" : "connect", {
-        service: oauth ? "spotify-oauth" : "spotify",
-        operation: probe ? "availability" : oauth ? "/api/token" : endpoint(url.pathname),
-        method: ["GET", "POST", "PUT", "DELETE", "PATCH"].includes(method) ? method : "other",
+        service: oauth ? "spotify-oauth" : "spotify", method, operation,
         route: proxy ? "proxy" : "direct", requestId: group?.requestId ?? randomUUID(), attempt, retries: attempt - 1,
-      }, () => network(input, init), response => response.status, probe);
+      }, () => network(input, init), response => response.status, probe,
+      response => inspectSpotifyFailure(response, name));
     };
   }
 }

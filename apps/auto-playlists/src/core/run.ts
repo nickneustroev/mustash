@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { RequestListener } from "node:http";
 import type { BackupProgress } from "../shared/backup.js";
+import type { SpotifyLimit } from "../shared/spotify-stats.js";
 import type { AppConfig } from "./config.js";
 import type { SyncSchedule } from "../runtime/sync-schedule.js";
 import type { Logger, PlaybackSnapshot } from "../shared/types.js";
@@ -36,6 +37,7 @@ export interface Status {
   pollFailed?: boolean;
   cycles: Record<string, Cycle>;
   blockedUntil: number;
+  limitKind?: SpotifyLimit["kind"];
   spotifyRetryAt?: number;
   error?: string;
 }
@@ -56,7 +58,7 @@ export interface Run {
   changed(): void;
   diagnostic?(entry: Record<string, unknown>): void;
   checkProxy?(): void;
-  blocked(until: number): void;
+  blocked(until: number, limit?: SpotifyLimit): void;
 }
 
 // Bind a configuration snapshot to the Nest context and all timers it creates.
