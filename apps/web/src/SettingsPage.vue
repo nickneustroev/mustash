@@ -7,6 +7,7 @@ import Rules from "./Rules.vue";
 import PlaylistLibrary from "./PlaylistLibrary.vue";
 import PlaylistPicker from "./PlaylistPicker.vue";
 import { busy, change, online, saved, value } from "./model";
+import { apiRequest } from "./session";
 const props = defineProps<{ page: string }>();
 const connection = shallowRef<ReturnType<Settings["connection"]>["values"]>();
 const failed = ref(false);
@@ -23,7 +24,7 @@ watch([() => props.page, () => saved.value?.revision, online, retry], async ([pa
   const controller = new AbortController();
   onCleanup(() => controller.abort());
   try {
-    const response = await fetch("/api/connection", {
+    const response = await apiRequest("/api/connection", {
       method: "POST", cache: "no-store", signal: controller.signal,
       headers: { "Content-Type": "application/json", "X-Mustash-View": "connection" },
       body: "{}",

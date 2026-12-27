@@ -4,6 +4,7 @@ import { resolve, extname } from "node:path";
 import type { Controller } from "./controller.js";
 import { InputError } from "./settings.js";
 import { backupNotes } from "../shared/backup.js";
+import { adminAuth } from "./admin-auth.js";
 
 const mime: Record<string, string> = {
   ".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml",
@@ -35,14 +36,21 @@ async function readEnvFile(path: string) {
     const stat = await lstat(path);
     if (!stat.isFile() || stat.nlink !== 1) throw new InputError("Просмотр доступен только для обычного файла .env без ссылок.");
     if (stat.size > 1024 * 1024) throw new InputError("Файл .env больше 1 МиБ.");
-    return await readFile(path, "utf8");
+    const raw = await readFile(path, "utf8");
+    // Hide panel credentials even when the file differs from the launch environment.
+    return raw.replace(/^[^\S\r\n]*(?:export[ \t]+)?(MUSTASH_(?:AUTH_[A-Z_]+|SESSION_SECRET))[ \t]*[=:][ \t]*(?:"(?:\\.|[^"\\])*"|'[^']*'|`[^`]*`)?[^\r\n]*/gim, "$1=[скрыто]");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
 }
 
-export function panel(controller: Controller, root = resolve("apps/web/dist"), envPath = resolve(".env")) {
+export function panel(controller: Controller, root = resolve("apps/web/dist"), envPath = resolve(".env"), env: NodeJS.ProcessEnv = process.env) {
+  const auth = adminAuth(env, controller.settings.stateFile);
+  const publicOrigin = env.MUSTASH_PUBLIC_ORIGIN;
+  if (publicOrigin && (!auth || !publicOrigin.startsWith("https://") || new URL(publicOrigin).origin !== publicOrigin)) {
+    throw new Error("Для MUSTASH_PUBLIC_ORIGIN нужны авторизация и адрес HTTPS без пути.");
+  }
   return createServer(async (req, res) => {
     const reply = (code: number, body: unknown) => {
       res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
@@ -57,16 +65,29 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
     const origin = req.headers.origin;
     const path = req.url?.split("?")[0] ?? "";
     const landing = req.method === "GET" && (path === "/" || path === "/index.html");
-    if ((host !== "127.0.0.1:" + address && host !== "localhost:" + address)
-      || (origin && origin !== "http://" + host)
+    const validHost = publicOrigin ? "https://" + host === publicOrigin
+      : host === "127.0.0.1:" + address || host === "localhost:" + address;
+    if (!validHost || (origin && origin !== (publicOrigin || "http://" + host))
       || (!landing && req.headers["sec-fetch-site"] === "cross-site")) {
-      return reply(403, { error: "Только локальный доступ" });
+      return reply(403, { error: "Доступ запрещён" });
     }
     try {
+      const login = req.method === "POST" && path === "/api/auth/login";
+      const session = auth && path.startsWith("/api/") && !login ? await auth.session(req, res) : undefined;
+      if (req.method === "GET" && path === "/api/auth/session") {
+        return reply(200, { enabled: !!auth, authenticated: !auth || !!session, expiresAt: session?.expiresAt });
+      }
+      if (auth && path.startsWith("/api/") && !login && !session) {
+        return reply(401, { error: "Войдите в Mustash." });
+      }
       if (req.method === "GET") {
         if (path === "/api/settings") return reply(200, controller.settings.view());
         if (path === "/api/status") return reply(200, controller.status);
-        if (path === "/api/events") return subscribe(res, controller);
+        if (path === "/api/events") {
+          if (session) auth?.watch(res, session);
+          if (!res.writableEnded) subscribe(res, controller);
+          return;
+        }
         if (path === "/api/backups") {
           const progress = controller.backupProgress;
           return reply(200, { history: await controller.backups.list(), progress });
@@ -89,8 +110,13 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
         res.end(content);
         return;
       }
-      if (req.method !== "POST" || !/^\/api\/(save|stop|start|sync|env|connection|playlists|backups\/(start|cancel|delete))$/.test(path)) return reply(404, {});
+      if (req.method !== "POST" || !/^\/api\/(auth\/(login|logout)|save|stop|start|sync|env|connection|playlists|backups\/(start|cancel|delete))$/.test(path)) return reply(404, {});
       if (!origin || req.headers["content-type"] !== "application/json") return reply(403, {});
+      if (path === "/api/auth/logout" && auth && session) {
+        auth.logout();
+        session.destroy();
+        return reply(200, { ok: true });
+      }
       if (path === "/api/connection") {
         if (req.headers["x-mustash-view"] !== "connection") return reply(403, {});
         return reply(200, controller.settings.connection());
@@ -109,6 +135,10 @@ export function panel(controller: Controller, root = resolve("apps/web/dist"), e
         if (raw.length > 131072) return reply(413, { error: "Слишком большой запрос" });
       }
       const payload = JSON.parse(raw || "{}");
+      if (login && auth) {
+        const result = await auth.login(req, res, payload);
+        return reply(result.status, result.body);
+      }
       if (path.startsWith("/api/backups/")) {
         if (path === "/api/backups/start") controller.startBackup(payload?.ids);
         else if (path === "/api/backups/cancel") controller.cancelBackup();

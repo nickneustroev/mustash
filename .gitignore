@@ -4,6 +4,7 @@ apps/web/dist/
 apps/web/auto-imports.d.ts
 apps/web/components.d.ts
 .env
+.env.*.tmp
 .env.tracker
 .spotify-tokens*.json
 data/.spotify-tokens*.json

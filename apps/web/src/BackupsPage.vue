@@ -4,6 +4,7 @@ import type { BackupFile, BackupNote, BackupProgress, BackupSummary } from "../.
 import type { PlaylistOption } from "../../auto-playlists/src/shared/playlist-ref";
 import { blocked, online, saved } from "./model";
 import BackupContents from "./BackupContents.vue";
+import { apiRequest } from "./session";
 import PlaylistPicker from "./PlaylistPicker.vue";
 
 const playlists = shallowRef<PlaylistOption[]>();
@@ -49,7 +50,7 @@ let timer: number | undefined;
 let revision = 0;
 
 async function request(path: string, body?: object) {
-  const response = await fetch("/api/" + path, {
+  const response = await apiRequest("/api/" + path, {
     cache: "no-store", signal: controller.signal,
     ...(body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });

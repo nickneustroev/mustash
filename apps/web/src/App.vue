@@ -6,6 +6,7 @@ import { active, blocked, busy, changes, command, dirty, discard, errors, invali
 import ConnectionBadges from "./ConnectionBadges.vue";
 import Overview from "./Overview.vue";
 import Journal from "./Journal.vue";
+import { apiRequest, endSession, session } from "./session";
 
 const SettingsPage = defineAsyncComponent(() => import("./SettingsPage.vue"));
 const EnvPage = defineAsyncComponent(() => import("./EnvPage.vue"));
@@ -61,6 +62,21 @@ async function save() {
   success.value = await command("save");
   setTimeout(() => success.value = false, 3500);
 }
+const signingOut = ref(false);
+async function logout() {
+  signingOut.value = true;
+  try {
+    const response = await apiRequest("/api/auth/logout", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    if (!response.ok) throw new Error();
+    endSession();
+  } catch {
+    notice.value = "Не удалось выйти из Mustash. Проверьте подключение и повторите попытку.";
+  } finally {
+    signingOut.value = false;
+  }
+}
 useStream();
 </script>
 
@@ -77,6 +93,8 @@ useStream();
             <div id="header-controls" class="hidden min-w-0 flex-1 items-center gap-2 md:flex"></div>
             <UButton class="ml-auto" color="secondary" variant="solid" size="lg"
               :icon="dark ? 'i-lucide-sun' : 'i-lucide-moon'" :title="themeAction" :aria-label="themeAction" @click="toggleTheme" />
+            <UButton v-if="session?.enabled" color="secondary" variant="solid" size="lg" label="Выйти"
+              :loading="signingOut" title="Выйти на всех устройствах" @click="logout" />
           </div>
           <div class="-mx-4 flex flex-wrap gap-x-2 gap-y-1 border-t border-default px-4 pt-2 lg:hidden">
             <UButton v-for="item in menu" :key="item.to" v-bind="item" variant="ghost" color="neutral" active-color="primary" active-variant="link" />

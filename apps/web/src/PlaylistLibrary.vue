@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { active, blocked, changes, online, saved, status } from "./model";
 import { library } from "./library";
+import { apiRequest } from "./session";
 
 const loading = ref(false);
 const error = ref("");
@@ -18,7 +19,7 @@ async function load(refresh: boolean) {
   loading.value = true;
   error.value = "";
   try {
-    const response = await fetch("/api/playlists", {
+    const response = await apiRequest("/api/playlists", {
       method: "POST", cache: "no-store", signal: controller.signal,
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refresh }),
     });

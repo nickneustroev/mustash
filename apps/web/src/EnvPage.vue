@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from "vue";
 import { saved } from "./model";
+import { apiRequest } from "./session";
 
 interface Environment {
   file: string | null;
@@ -19,7 +20,7 @@ async function refresh() {
   loading.value = true;
   error.value = "";
   try {
-    const response = await fetch("/api/env", {
+    const response = await apiRequest("/api/env", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Mustash-View": "env" },
       body: "{}",
@@ -62,7 +63,7 @@ onUnmounted(() => {
     </div>
     <p class="flex items-center gap-2 text-sm text-muted">
       <UIcon name="i-lucide-eye" class="size-4 shrink-0" />
-      Только просмотр. Ключи и пароли видны полностью.
+      Только просмотр. Реквизиты входа в Mustash скрыты. Остальные ключи и пароли видны полностью.
     </p>
     <UAlert v-if="error" color="error" variant="soft" :title="error" />
     <template v-else-if="data">

@@ -2,10 +2,10 @@ import "./style.css";
 import { createApp } from "vue";
 import { createRouter, createWebHashHistory } from "vue-router";
 import ui from "@nuxt/ui/vue-plugin";
-import App from "./App.vue";
+import SessionGate from "./SessionGate.vue";
 
 const router = createRouter({
   history: createWebHashHistory(),
-  routes: [{ path: "/:pathMatch(.*)*", component: App }],
+  routes: [{ path: "/:pathMatch(.*)*", component: SessionGate }],
 });
-createApp(App).use(router).use(ui).mount("#app");
+createApp(SessionGate).use(router).use(ui).mount("#app");

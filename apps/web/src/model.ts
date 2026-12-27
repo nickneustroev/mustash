@@ -3,6 +3,7 @@ import type { Status } from "../../auto-playlists/src/core/run";
 import type { Field, Settings } from "../../auto-playlists/src/control/settings";
 import type { Controller } from "../../auto-playlists/src/control/controller";
 import { parseInterval, type Interval } from "./interval";
+import { apiRequest, endSession, readSession, session } from "./session";
 
 export type { Field };
 type Config = ReturnType<Settings["view"]>;
@@ -55,7 +56,7 @@ export function discard() {
 
 export async function reload() {
   try {
-    const response = await fetch("/api/settings");
+    const response = await apiRequest("/api/settings");
     if (!response.ok) throw new Error();
     saved.value = await response.json();
     stale.value = false;
@@ -70,7 +71,7 @@ export async function command(action: "save" | "start" | "stop" | "sync", mode?:
   busy.value = true;
   notice.value = "";
   try {
-    const response = await fetch("/api/" + action, {
+    const response = await apiRequest("/api/" + action, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(action === "save" ? { revision: saved.value?.revision, values: changes.value } : { mode }),
     });
@@ -103,9 +104,20 @@ export function useStream() {
     else void reload();
   }
   onMounted(() => {
-    timer = window.setInterval(() => now.value = Date.now(), 1000);
+    timer = window.setInterval(() => {
+      now.value = Date.now();
+      if (session.value?.expiresAt && now.value >= session.value.expiresAt) endSession();
+    }, 1000);
     stream = new EventSource("/api/events");
-    stream.onerror = () => online.value = false;
+    stream.addEventListener("logout", endSession);
+    stream.onerror = () => {
+      online.value = false;
+      if (stream.readyState === EventSource.CLOSED) {
+        void readSession().then(state => {
+          if (state.enabled && !state.authenticated) endSession();
+        }).catch(() => { /* An unreachable server does not imply logout. */ });
+      }
+    };
     stream.addEventListener("snapshot", e => {
       const data = JSON.parse(e.data);
       status.value = data.status;
